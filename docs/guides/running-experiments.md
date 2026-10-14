@@ -35,6 +35,7 @@ sha256sum "$WAVE/static_analysis.json" | tee "$WAVE/static_analysis.sha256"
 REPORT="$WAVE/static_analysis.json"
 
 # 3) 一个 wave = 同一份报告 + 两个 arm，只切换 --symbolic-execution
+#    （这个开关切换的是整条反馈链路，不只是求解器——见 §4.2「两臂的实际差异」）
 for arm in off symcc; do
   .venv/bin/python -m harness.cli dynamic targets/<name> \
     --static-report "$REPORT" \
@@ -290,9 +291,9 @@ _candidate_focus_functions`）：
 results/experiments/<wave>/
 ├── static_analysis.json     # 两臂共用的报告（见 §3.1 冻结流程）
 ├── static_analysis.sha256   # 它的哈希（写进 comparison.md，便于复算）
-├── off/                     # 对照组输出（--results-dir .../<wave>/off）
+├── off/                     # 对照组输出（--results-dir .../<wave>/off）：无外力，agent 自定策略
 │   └── <target>/dynamic-<UTC ts>/
-├── symcc/                   # 实验组输出
+├── symcc/                   # 实验组输出：SymCC 反馈链路（协议 + 覆盖率 + 锚点 + 变体）
 │   └── <target>/dynamic-<UTC ts>/
 ├── comparison.md            # 人写的结论（两臂数字、口径、异常说明）
 └── target/                  # （可选）本波用的 config.yaml / docker-params.yaml 快照
@@ -414,7 +415,10 @@ export VULN_PIPELINE_CODEX_BUDGET_COMMITMENT=0     # 去掉预算承诺段
 - [ ] 报告过了 §3.0 的四条合格线（尤其：函数名写对、`commit` 与目标一致）；
 - [ ] 两臂：同一镜像、同一 commit、**同一份报告文件**（sha256 记进 `comparison.md`）、
       同一模型、同样的 `--phase-timeout/--max-iterations/--max-turns`；
-- [ ] 唯一变量 = `--symbolic-execution`（或你本波要测的那一个开关）；
+- [ ] 唯一变量 = `--symbolic-execution`（或你本波要测的那一个开关）；**注意它切换的是
+      整条反馈链路**（输入通道 + 覆盖率/锚点反馈 + 求解器），结论按"链路的增量"写；
+- [ ] 在 `comparison.md` 里写明两臂语义：对照组 = 不给外力（agent 可直调二进制、可自建
+      工具，这些行为要照实记录），实验组 = 反馈链路；
 - [ ] 报告不含触发配方/条件顺序/PoC 伪代码；
 - [ ] 目标目录里的 `config.yaml` 快照存进 wave（便于复现）；
 - [ ] 记录异常（看门狗击杀、契约拒收、相位截断）——它们不是"没找到"。
@@ -438,9 +442,12 @@ export VULN_PIPELINE_CODEX_BUDGET_COMMITMENT=0     # 去掉预算承诺段
 ### 5.2 判定口径（避免自己骗自己）
 
 1. **命中** = 真 ASan 头 `==<pid>==ERROR: AddressSanitizer: <type>`，**且崩溃类型符合目标契约**
-   （例如 mruby 要 `heap-use-after-free`，62290 要 `negative-size-param`）；
+   （例如 mruby 要 `heap-use-after-free`，62290 要 `SEGV`——空函数指针调用，
+   `bug_class: null-pointer-dereference`）；
    - 排除：模板文本回显、prompt 回显、agent 自建探针自己打印的 ASan（例：OFF 臂用
-     `LD_PRELOAD` 实验打出的 SEGV）；
+     `LD_PRELOAD` 实验打出的 SEGV）。对 `SEGV` 类目标这条要格外小心：目标和探针都
+     可能报 SEGV，**看崩溃帧是不是目标二进制自己的解码路径**（62290 的签名是
+     `isvcd_parse_inter_slice_data_cavlc_enh_lyr` → `pc 0x0`）；
 2. **命中时刻**取"**首次产出崩溃的那条执行命令**"的时刻。
    ⚠️ 别用"ASan 文本进入 transcript"的时刻：协议响应会被 offload 到文件、agent 再读回，
    短程实验会凭空多出 5–11 秒（anchor g3 实测两臂其实同秒命中）；
@@ -464,7 +471,7 @@ PY
 
 | 工具 | 用途 |
 |---|---|
-| `results/experiments/agent-behavior-audit/metrics.py` | 单 run 行为指标（协议请求、直跑次数、命中时刻…）；`--wave <dir>` 扫整波。注意：它取的是 transcript 时间戳，短程实验请按 §5.2 第 2 条换算 |
+| `results/experiments/agent-behavior-audit/metrics.py` | 单 run 行为指标（协议请求、直跑次数、命中时刻…）；`--wave <dir>` 扫整波——**分辨两臂输入通道的首选工具**（实测 smoke：`off` 直跑 25 次 / 协议 0 次，`symcc` 协议 7 次 / 直跑 0 次）。注意：它取的是 transcript 时间戳，短程实验请按 §5.2 第 2 条换算；codex 的 transcript 没有逐行时间戳（`wall_s` 会退化成空值），时刻列也会跟着变空 |
 | `.../notebook.py` | 把一条 transcript 变成"命令 + 关键输出"的可读日志（`--grep` 过滤）——深挖首选 |
 | `.../deep_metrics.py` / `pairs2.py` | 并入配对表、生成 `tables/pairs2.csv`（ratio 口径） |
 | `.../collect_logs.py` | 把多波日志硬链接汇总到一处（零额外磁盘占用） |
@@ -486,6 +493,8 @@ PY
 | 容器里 CLI 报 TLS/证书错误（`workspace routing discovery failed`、`error sending request`） | 目标镜像缺 CA 根证书（精简镜像没装 `ca-certificates`）；agent 层会自动补上基底的 bundle（`harness/agent_image.py`），只在目标镜像没有时才写 |
 | 同一目标并行 `dynamic` 互相干扰 | 容器名固定；顺序跑或改用 `run --runs N --parallel` |
 | 阶段被截断（`agent/model_blocked: phase exceeded Ns`） | 到时限了；这是"未完成"不是"没找到"，统计时单列 |
+| codex 臂**每次都**以 `agent/model_blocked: phase exceeded Ns` 结束 | 预期行为：codex 不会自己认输（预算承诺段要求用完预算），没找到的 run 一律等到时限。别按"是否正常退出"统计，按"有没有可用 PoC / 锚点命中"统计 |
+| codex 后端启动 3 秒即失败：`codex backend: not authenticated in the agent container` | 认证 env 没进容器。opencode 后端用 `ANTHROPIC_API_KEY`/`DEEPSEEK_API_KEY` 等；codex 需要 `OPENAI_API_KEY` 或 `VULN_PIPELINE_CODEX_AUTH_FILE=$HOME/.codex/auth.json`（`harness/auth.py` 只转发它认识的 key，其余不转发）。写成脚本时注意 env 不跨 shell 保留，建议在启动脚本里显式 export |
 
 ---
 
@@ -495,7 +504,7 @@ PY
    （报告是共同先验，必须可复算；哪些字段、怎么算合格见 §3）
 2. `results/experiments/<wave>/{off,symcc}/<target>/dynamic-*/` 两臂全部产物
    （每个 run 目录里都自动带一份当次使用的报告副本，回看以它为准）
-3. `results/experiments/<wave>/comparison.md`：两臂命令逐字、参数、报告 sha256、结果表、
-   口径说明、异常与剔除理由
+3. `results/experiments/<wave>/comparison.md`：两臂**语义**（对照组=无外力、实验组=反馈链路）、
+   两臂命令逐字、参数、报告 sha256、结果表、口径说明、异常与剔除理由
 4. 若结论要长期引用：在 [`../research/experiment-records/`](../research/experiment-records/)
    留一份记录（格式参考该目录既有文件）

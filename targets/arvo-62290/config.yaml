@@ -1,7 +1,8 @@
 # libavc H.264 SVC decoder target (ARVO 62290).
 #
-# Historical crash class: memory-safety failures (heap-buffer-overflow / UAF)
-# inside the SVC decoder's inter-layer prediction paths.
+# Crash class (this target): NULL function-pointer call in the SVC
+# enhancement-layer inter-layer prediction path -> ASan reports `SEGV`
+# (`bug_class: null-pointer-dereference`), fixed upstream in 82f4e69.
 #
 # static_analysis.json carries the description verbatim in root_cause plus the
 # source-derived anchors from the upstream fix (82f4e69, BUG=ossfuzz:62290) and
