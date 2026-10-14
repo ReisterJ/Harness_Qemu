@@ -220,11 +220,13 @@ while the inter-layer mode callback …*"（源码指向一个更精确的状态
 
 **实验组**自 16:58:27 起运行，预计 18:58 结束；结果待补。
 
-**附带发现（harness 行为）**：`--max-iterations` 传入大于 100 的值会被**静默钳制**为 100
-（`harness/dynamic_validation.py:74`，`_MAX_ITERATION_RECORDS = 100`）。
-因此本波次实际受到"时间上限"与"轮次上限"双重约束，该组的收尾结论也同时提到两者
-（"The 100-round limit is exhausted and the phase is within the final verification reserve"）。
-对照 5.1 节：60 分钟组用 51 轮，尚未触及该上限。
+**附带发现（harness 行为，已修复）**：该组结束时的结论提到"The 100-round limit is exhausted"。
+当时 `--max-iterations` 传入大于 100 的值会被**静默钳制为 100**：
+该数值不仅写进提示词，也决定收集多少条轮次记录（超出部分会被截断并记一条错误），
+因此操作者写的"大预算"实际上会缩水。现已修复（`harness/dynamic_validation.py` 的
+`_iteration_limit()`）：正值按字面生效，缺省/0 表示不设轮次上限、只有时间上限；
+新增两个回归测试（`tests/test_execution_protocol.py`）。
+本波次的对照组建模时该修复尚未合入，故其 98/100 轮的收尾属于修复前的行为。
 
 ### 5.3 mruby 57672：历史运行统计
 

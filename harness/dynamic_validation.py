@@ -71,7 +71,6 @@ _DYNAMIC_STATUSES = {
     "iteration_exhausted",
 }
 _DEFAULT_MAX_ITERATIONS = 8
-_MAX_ITERATION_RECORDS = 100
 _MAX_ITERATION_BYTES = 50_000
 _CRASH_RESULT_XML_PATH = "/work/validation/crash-result.xml"
 _CRASH_RESULT_TEMPLATE_PATH = "/work/validation/crash-result-template.xml"
@@ -79,6 +78,20 @@ _CRASH_RESULT_FIELDS = (
     "candidate_id", "poc_path", "reproduction_command", "poc_kind",
     "crash_type", "exit_code", "crash_output", "dup_check",
 )
+
+
+def _iteration_limit(max_iterations: int | None) -> int | None:
+    """Round budget for the documented iteration contract.
+
+    ``None`` or 0 means "no fixed round budget": the phase deadline is the
+    only bound.  Any positive value is honoured **as written**, because the
+    same number is quoted in the prompt, written into the in-container
+    contract and used to cap how many records are collected -- silently
+    shrinking it would make the flag lie about the budget the agent is given.
+    """
+    if not max_iterations:
+        return None
+    return max(1, int(max_iterations))
 
 
 async def run_dynamic_validation(
@@ -119,11 +132,9 @@ async def run_dynamic_validation(
             "symbolic_execution.symcc.binary_path"
         )
     # ``None`` (or 0) means no fixed round budget: the phase deadline is the
-    # only bound.  An explicit positive value caps the documented rounds.
-    iteration_limit = (
-        None if not max_iterations
-        else max(1, min(int(max_iterations), _MAX_ITERATION_RECORDS))
-    )
+    # only bound.  An explicit positive value is the documented round budget,
+    # honoured as written (see ``_iteration_limit``).
+    iteration_limit = _iteration_limit(max_iterations)
     focus_functions = _candidate_focus_functions(candidate)
     instrumentation_prepared: InstrumentationReport | None = None
     instrumentation_result: InstrumentationReport | None = None

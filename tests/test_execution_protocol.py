@@ -9,6 +9,7 @@ from harness.artifacts import StaticFinding
 from harness.config import TargetConfig
 from harness.dynamic_validation import (
     _execute_prebuilt_protocol_request,
+    _iteration_limit,
     _prepare_prebuilt_symcc_protocol,
 )
 from harness.execution_protocol import (
@@ -827,3 +828,52 @@ def test_focus_is_reported_in_the_protocol_response(monkeypatch):
     assert focus[0]["status"] == "hit"
     assert focus[0]["hits"] == 42
     assert focus[0]["file"] == "/src/mruby/src/vm.c"
+
+
+def test_iteration_limit_is_not_silently_clamped():
+    """The operator's round budget must survive to the agent contract.
+
+    A large value used to be clipped to 100 records without any warning, so a
+    wave that asked for a big budget was told -- and measured against -- a
+    smaller one.  ``None``/0 still means "no fixed round budget".
+    """
+    assert _iteration_limit(None) is None
+    assert _iteration_limit(0) is None
+    assert _iteration_limit(8) == 8
+    assert _iteration_limit(100) == 100
+    assert _iteration_limit(1_000_000) == 1_000_000
+    assert _iteration_limit(-4) == 1
+
+
+def test_iteration_limit_reaches_the_container_contract(monkeypatch):
+    """The value written into iteration-contract.json is the operator's."""
+    from harness.dynamic_validation import _prepare_iteration_workspace
+
+    written: dict[str, bytes] = {}
+    monkeypatch.setattr(docker_ops, "exec_sh", lambda *a, **k: (0, "", ""))
+    monkeypatch.setattr(
+        docker_ops, "write_file",
+        lambda _c, path, data, *a, **k: written.setdefault(path, data),
+    )
+
+    finding = StaticFinding(
+        candidate_id="candidate_001",
+        bug_class="null-pointer-dereference",
+        location="decoder/svc/isvcd_parse_epslice.c",
+        static_call_chain="",
+        entry_points="",
+        attacker_controlled_data="",
+        reachability_evidence="",
+        required_conditions="",
+        root_cause="missing initialisation tracking",
+        verification_plan="craft an SVC bitstream",
+        confidence=0.5,
+    )
+    _prepare_iteration_workspace(
+        "target", finding, _iteration_limit(1_000_000), "asan"
+    )
+    contract_path = "/work/validation/iteration-contract.json"
+    assert contract_path in written, sorted(written)
+    contract = json.loads(written[contract_path])
+    assert contract["max_iterations"] == 1_000_000
+    assert contract["round_budget"] == "bounded"
