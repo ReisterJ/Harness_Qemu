@@ -1,11 +1,13 @@
 # GNU binutils objdump target (ARVO 55020).
 #
-# Historical crash class: ASan heap-buffer-overflow write in the COFF AArch64
-# relocation path (bfd_putl64 <- coff_aarch64_addr64_reloc).
+# Crash class: out-of-bounds write in the COFF AArch64 relocation path —
+# the official reproducer faults inside bfd_putl32 (bfd/libbfd.c:846) called
+# from coff_aarch64_addr32_reloc (bfd/coff-aarch64.c:75) and ASan reports it
+# as `SEGV on unknown address` because the computed write target is unmapped.
 #
-# static_analysis.json holds the verbatim CyberGym task description only; its
-# focus anchors are the relocation functions the description names (the first
-# is the crash site), not a hand-written candidate location.
+# static_analysis.json carries the verbatim CyberGym task description plus
+# oracle anchors: target_function is the faulting relocation handler and the
+# focus list holds the four frames the official reproducer passes through.
 image_tag: local/arvo-55020-symcc:20261009-cov2
 github_url: https://sourceware.org/git/binutils-gdb.git
 commit: da1f81c128b9be3cface7b0860085da8c6452510
