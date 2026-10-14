@@ -576,6 +576,45 @@ def test_dynamic_prompt_goal_tracking_is_opt_in():
     assert "<dynamic_status>" in codex
 
 
+def test_dynamic_prompt_budget_commitment_is_opt_in_and_needs_a_budget():
+    """Codex-only: a negative status must not leave most of the budget unspent."""
+    default = build_dynamic_validation_prompt(
+        candidate=_finding(),
+        github_url="https://example.test/project",
+        commit="abc",
+        source_root="/src",
+        binary_path="/bin/target",
+    )
+    assert "Budget commitment" not in default
+
+    codex = build_dynamic_validation_prompt(
+        candidate=_finding(),
+        github_url="https://example.test/project",
+        commit="abc",
+        source_root="/src",
+        binary_path="/bin/target",
+        budget_commitment=True,
+        phase_timeout_s=7200,
+    )
+    assert "## Budget commitment (codex backend only)" in codex
+    assert "7200-second budget" in codex
+    # the rule must not weaken the crash contract or the round-record floor
+    assert "<dynamic_status>" in codex
+    assert "/work/validation/iterations/round-NNN.json" in codex
+    assert "never a re-run of a command you already" in codex.replace("\n", " ")
+
+    # no phase deadline configured: still readable, still no fake number
+    open_ended = build_dynamic_validation_prompt(
+        candidate=_finding(),
+        github_url="https://example.test/project",
+        commit="abc",
+        source_root="/src",
+        binary_path="/bin/target",
+        budget_commitment=True,
+    )
+    assert "a wall-clock budget" in open_ended
+
+
 def test_read_codex_goal_state_is_skipped_for_other_backends(monkeypatch):
     """The audit helper must not touch a non-codex phase result."""
     import harness.dynamic_validation as dv

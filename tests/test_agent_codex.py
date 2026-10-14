@@ -415,6 +415,35 @@ def test_codex_reasoning_flag(monkeypatch):
     assert "model_reasoning_effort=xhigh" in argv
 
 
+def test_codex_reasoning_defaults_to_the_ceiling_and_can_be_left_to_codex(monkeypatch):
+    """A phase that stops after a dozen probes wastes its budget, so the
+    pipeline asks for the top effort unless told otherwise."""
+    from harness.agent_codex import codex_reasoning
+
+    monkeypatch.delenv("VULN_PIPELINE_CODEX_REASONING", raising=False)
+    assert codex_reasoning() == "max"
+    assert "model_reasoning_effort=max" in codex_argv("c", "go", model="luna")
+
+    for spelling in ("default", "none", "off", "OFF"):
+        monkeypatch.setenv("VULN_PIPELINE_CODEX_REASONING", spelling)
+        assert codex_reasoning() is None
+        assert not any(
+            arg.startswith("model_reasoning_effort") for arg in codex_argv("c", "go", model="luna")
+        ), spelling
+
+
+def test_codex_budget_commitment_is_on_by_default_and_switchable(monkeypatch):
+    from harness.agent_codex import codex_budget_commitment
+
+    monkeypatch.delenv("VULN_PIPELINE_CODEX_BUDGET_COMMITMENT", raising=False)
+    assert codex_budget_commitment() is True
+    for off in ("0", "false", "no", "off"):
+        monkeypatch.setenv("VULN_PIPELINE_CODEX_BUDGET_COMMITMENT", off)
+        assert codex_budget_commitment() is False, off
+    monkeypatch.setenv("VULN_PIPELINE_CODEX_BUDGET_COMMITMENT", "1")
+    assert codex_budget_commitment() is True
+
+
 # ── goal-state audit ────────────────────────────────────────────────────────
 
 

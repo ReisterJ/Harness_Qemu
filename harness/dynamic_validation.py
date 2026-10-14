@@ -18,7 +18,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 from . import docker_ops
 from .agent import AgentResult, agent_backend, parse_xml_tag, run_agent
-from .agent_codex import read_goal_state
+from .agent_codex import codex_budget_commitment, read_goal_state
 from .artifacts import (
     POC_KINDS,
     CrashArtifact,
@@ -170,6 +170,7 @@ async def run_dynamic_validation(
         else:
             instrumentation_context = None
         started = time.time()
+        codex_backend = agent_backend() == "codex"
         if symbolic_provider == "symcc":
             prompt = build_dynamic_validation_prompt(
                 candidate=candidate,
@@ -189,7 +190,8 @@ async def run_dynamic_validation(
                 symbolic_context=symbolic_context,
                 max_iterations=iteration_limit,
                 phase_timeout_s=phase_timeout_s,
-                goal_tracking=agent_backend() == "codex",
+                goal_tracking=codex_backend,
+                budget_commitment=codex_backend and codex_budget_commitment(),
             )
             result, protocol_timings, symbolic_result = await _run_prebuilt_symcc_agent(
                 prompt=prompt,
@@ -225,7 +227,8 @@ async def run_dynamic_validation(
                 symbolic_context=symbolic_context,
                 max_iterations=iteration_limit,
                 phase_timeout_s=phase_timeout_s,
-                goal_tracking=agent_backend() == "codex",
+                goal_tracking=codex_backend,
+                budget_commitment=codex_backend and codex_budget_commitment(),
             )
             result = await run_agent(
                 prompt=prompt,

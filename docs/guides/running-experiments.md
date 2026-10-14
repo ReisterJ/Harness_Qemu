@@ -335,44 +335,41 @@ results/experiments/<wave>/
 export VULN_PIPELINE_AGENT_BACKEND=codex
 export VULN_PIPELINE_CODEX_MODEL=luna
 export VULN_PIPELINE_CODEX_AUTH_FILE="$HOME/.codex/auth.json"
-# 可选：VULN_PIPELINE_CODEX_REASONING=high|xhigh
+# 推理强度默认 max、预算承诺段默认开（见下节）；要回退旧行为：
+#   export VULN_PIPELINE_CODEX_REASONING=default
+#   export VULN_PIPELINE_CODEX_BUDGET_COMMITMENT=0
 ```
 
 #### 让 codex 跑得久（长跑配置）
 
-codex 的会话**没有任何步数上限**：harness 不会因为"轮数够了"结束它，`--phase-timeout`
-只是天花板。一次 codex run 能跑多久由模型自己决定——它认为结论已成立就结束这一轮，
-`codex exec` 随进程退出。实测同一目标、同一预算（7200 s）的
-`codex-mruby-2h-r2` 六连跑：**425 / 3821 / 4672 / 949 / 593 / 1481 s**（其中两个
-3821 s、4672 s 的 run 以 `validated` 结束）；而上一波 `codex-mruby-2h` 三次全是
-105–153 s 就收工。两波之间唯一的提示词差异是 codex-only 的 goal 段（10-13 11:21 加入），
-而 r2 六个 run 谁都没真的创建 goal（`dynamic_validation.json` 里 `goal=null`），
-所以这组对比实质等价：差别在模型的探索意愿，不在 harness。
+**现在的默认配置已经按"用完预算"调过了**（2026-10-14 起）：
 
-想要"尽量跑满预算"，按这几条配：
+1. **推理强度默认 `max`**（本机实测同一提示词的推理 token 阶梯：`low`/`medium` 26、
+   `high` 30、`xhigh` 51、`max` 78；`minimal` 直接报错）。这是 CLI 接受的上限，
+   启动横幅会打印 `reasoning=max`。
+2. **codex 专属的"预算承诺"提示词段**（默认开）：动态提示词里多一节
+   *Budget commitment (codex backend only)* —— 只有三种情况允许给否定结论：
+   ① 抓到匹配的 PoC；② 环境确实挡住（`environment_blocked`）；③ 只剩不到
+   300 秒的验证储备。否则必须换新假设、新输入族继续做轮次，并在 `<reason>` 里
+   交代试过哪些假设。**这是提示词契约，不是 harness 干预**（harness 依旧不会
+   把收工的 agent 拉回来），而且只作用于 codex：opencode 臂拿到的是原来的提示词，
+   所以跨后端对比时要知道这一点。
+
+想回到"不加料"的旧行为（做后端对照、或复现旧数据时）：
 
 ```sh
-# 1) 预算给足（这是天花板，不是目标）
---phase-timeout 7200          # 省略 = 完全没有总时限；不建议，长跑时留一个上限便于收敛
-# 2) 不要设步数上限（默认就不设；--max-turns 到了会直接杀会话）
-# 3) 模型侧加思考预算（在启动前设，属于实验条件，记录进 comparison.md）
-export VULN_PIPELINE_CODEX_REASONING=high     # 或 xhigh
-# 4) 别让 agent 前台跑裸 python/ruby/node：看门狗 120 s 把它当无界 helper 杀掉，
-#    这会把整个 phase 一起结束。长命令一律 `timeout Ns ...`
+export VULN_PIPELINE_CODEX_REASONING=default        # 让 codex 自己定（luna=medium）
+export VULN_PIPELINE_CODEX_BUDGET_COMMITMENT=0     # 去掉预算承诺段
 ```
 
-看门狗的两个时限（`harness/agent.py:_agent_watchdog`）：**helper 120 s**（无界 helper）、
-**idle**（无任何事件且容器内没有工具进程；动态阶段把 idle 设为与 `--phase-timeout` 同值，
-所以预算给足就等于放宽了它）。`--phase-timeout` 省略时没有总时限，只有看门狗在管。
+其余仍然是老规矩：`--phase-timeout` 给足（它只是天花板）、不要设 `--max-turns`、
+长命令一律 `timeout Ns ...`（看门狗 120 s 会掐无界 helper）。
 
-**harness 不会把"想收工的 codex"拉回来**：早停时模型会按提示词契约给出终态
-（`reached_no_crash` / `false_positive`），harness 照单全收——这是刻意的设计
-（见 `docs/architecture/agent-backends.md` 的 "Premature stops"）。真要让 codex
-把预算跑满，只有两条路，都属于改实验条件：① 把提示词里的收工条件收紧
-（例如"至少 N 轮独立验证才允许给出否定结论"，`dynamic_validation_prompt.py` 的
-Iterative 段）；② 加"收工即 resume 续跑"的显式开关（2026-10-10 曾实现，随
-`8adf79aa5` 以"harness 不得引导 agent"为由移除）。两条都要在
-`comparison.md` 里写明并保证两臂一致。
+**为什么需要这两条**：codex 的会话没有步数上限，早停是模型的决定。实测同一目标、
+同一预算下，`codex-mruby-2h` 三次全是 105–153 s 收工（8–13 次工具调用），
+而 `codex-mruby-2h-r2` 六次是 425/3821/4672/949/593/1481 s（其中两个合入
+`validated`）；同一时期 opencode + deepseek-flash 是每次 130–250 次工具调用、
+中位 1000 s 左右。差的不是 harness 的机制，而是模型"什么时候认输"。
 
 ### 4.3 多个 run / 并行
 

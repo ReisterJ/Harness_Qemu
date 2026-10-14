@@ -47,7 +47,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import docker_ops, sandbox
-from .agent import color
+from .agent import agent_backend, color
+from .agent_codex import codex_budget_commitment, codex_reasoning
 from .artifacts import CrashArtifact, LogicArtifact, RunResult, StaticFinding
 from .asan import asan_excerpt, crash_reason, top_frame
 from .config import TargetConfig
@@ -1505,7 +1506,17 @@ def _cmd_dynamic(args) -> int:
         "source_report": str(args.static_report),
     }, indent=2, ensure_ascii=False) + "\n")
 
-    print(f"[dynamic] Target: {target.name} (model={args.model})")
+    backend = agent_backend()
+    if backend == "codex":
+        reasoning = codex_reasoning() or "codex default"
+        banner = (
+            f"[dynamic] Target: {target.name} (model={args.model}, "
+            f"backend=codex, reasoning={reasoning}, "
+            f"budget-commitment={'on' if codex_budget_commitment() else 'off'})"
+        )
+    else:
+        banner = f"[dynamic] Target: {target.name} (model={args.model}, backend={backend})"
+    print(banner)
     print(f"[dynamic] Candidate: {candidate.candidate_id} ({candidate.location})")
     print(f"[dynamic] Instrumentation: {args.instrumentation or (target.instrumentation or {}).get('default', 'auto')}")
     print(f"[dynamic] Symbolic execution: {args.symbolic_execution or (target.symbolic_execution or {}).get('default', 'off')}")

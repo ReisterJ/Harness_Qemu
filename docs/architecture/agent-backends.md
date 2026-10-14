@@ -32,7 +32,8 @@ Environment knobs (all read by `harness/agent_codex.py`):
 | `VULN_PIPELINE_CODEX_CONFIG` / `_CONFIG_FILE` | `$CODEX_HOME/config.toml` content (inline / host file) |
 | `VULN_PIPELINE_CODEX_AUTH_FILE` | host `auth.json` copied into `$CODEX_HOME` (ChatGPT-plan auth) |
 | `VULN_PIPELINE_CODEX_EGRESS` | override the egress hosts `harness/auth.py` requires |
-| `VULN_PIPELINE_CODEX_REASONING` | `-c model_reasoning_effort=<low..max>` (luna defaults to `medium`) |
+| `VULN_PIPELINE_CODEX_REASONING` | `-c model_reasoning_effort=<value>`; the pipeline's default is `max` (see below). `default` / `none` / `off` leave the choice to codex (`medium` for luna) |
+| `VULN_PIPELINE_CODEX_BUDGET_COMMITMENT` | `0` disables the codex-only "spend the phase budget before concluding" prompt section (default on, see Behaviour notes) |
 
 ### Model
 
@@ -89,6 +90,22 @@ authenticate through `env_key` skip the login probe.
   the budget needs the stop contract itself changed (the dynamic prompt's "at
   least one round record" floor) or the resume nudge re-added as an explicit
   opt-in.
+- **Budget commitment (codex-only, default on)** — because that spread is so
+  wide, the codex backend's dynamic prompt carries an extra section: a negative
+  status is only legitimate with a validated PoC, an environment block, or
+  under the 300 s verification reserve; otherwise the agent keeps forming new
+  hypotheses and writing round records. It is a *prompt contract*, not harness
+  steering (the harness still never re-prompts), and it exists only for codex —
+  opencode arms keep the unstaged prompt, so a backend comparison is not
+  measuring the same instruction set. Set
+  `VULN_PIPELINE_CODEX_BUDGET_COMMITMENT=0` to run codex without it. The
+  run banner prints `backend=codex, reasoning=…, budget-commitment=…` so the
+  configuration is visible in every `run.log`.
+- **Reasoning effort** — the adapter asks for `max`, the top of the ladder the
+  CLI accepts for the model in use (measured on one prompt: `low`/`medium` 26,
+  `high` 30, `xhigh` 51, `max` 78 reasoning tokens; `minimal` is rejected).
+  Override with `VULN_PIPELINE_CODEX_REASONING`; `default` leaves the decision
+  to codex, which is what the older waves in the audit ran with.
 - **Goal tracking (audit only)** — the CLI exposes `tools.create_goal` /
   `get_goal` / `update_goal` on a persisted thread (the `goals` feature is
   `stable` and on by default; `--ephemeral` would forbid it). With the codex

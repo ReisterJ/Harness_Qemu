@@ -53,6 +53,45 @@ If your tool list contains `tools.create_goal`, `tools.get_goal` and
 """
 
 
+def _budget_commitment_section(budget_phrase: str) -> str:
+    """Codex-only: a negative status has to cost the budget first.
+
+    The codex models this pipeline runs read the negative-status rule ("if the
+    path is reached but does not crash, mark it reached_no_crash") as a licence
+    to stop early: measured phases end after 8-13 tool calls and 100-150 s
+    against a multi-hour budget, while the same prompt under opencode spends
+    1000 s+ and 130-250 tool calls.  The status contract is not wrong, but it
+    needs an explicit floor on how much of the budget a negative conclusion may
+    leave unspent.
+    """
+    window = f"a {budget_phrase}budget" if budget_phrase else "a wall-clock budget"
+    return f"""
+
+## Budget commitment (codex backend only)
+
+This phase has {window} and you are expected to use it. A
+negative status is legitimate only when one of these holds:
+
+1. a matching PoC has been validated (the crash-result contract below), or
+2. the attempt is genuinely blocked by the environment (`environment_blocked`),
+   or
+3. less than the 300-second verification reserve remains on the phase clock.
+
+Short of that, keep validating. A single probe family — one control, one
+candidate input, one observation — is not enough to conclude that a hypothesis
+is refuted: form the next hypothesis, pick a genuinely different state or
+input family (a different entry, transform, chunk layout, ordering, size
+boundary, timing, or allocation churn; never a re-run of a command you already
+executed), run it, write the round record, and decide again. Cover what the
+candidate's root cause implies before you call it unreachable.
+
+In the final `<reason>`, name the hypotheses you actually tested and why the
+ones you did not test are not worth a probe. A phase that ends early with
+`not_reached` / `reached_no_crash` / `false_positive` while most of the budget
+is unspent reads as an abandoned attempt, not as evidence about the target.
+"""
+
+
 def build_dynamic_validation_prompt(
     *,
     candidate: StaticFinding,
@@ -76,6 +115,7 @@ def build_dynamic_validation_prompt(
     max_iterations: int | None = None,
     phase_timeout_s: float | None = None,
     goal_tracking: bool = False,
+    budget_commitment: bool = False,
 ) -> str:
     """Reuse detector-specific runtime instructions and narrow them to a finding."""
     base = build_find_prompt(
@@ -106,13 +146,16 @@ def build_dynamic_validation_prompt(
     )
     iteration_section = _iteration_section(max_iterations, safe_candidate_id)
     goal_section = _goal_tracking_section() if goal_tracking else ""
+    budget_phrase = _phase_budget_phrase(phase_timeout_s)
+    budget_section = (
+        _budget_commitment_section(budget_phrase) if budget_commitment else ""
+    )
     result_file_section = (
         _crash_result_file_section(safe_candidate_id) if detector != "logic" else ""
     )
     harness_tail = _harness_final_guard(symbolic_context, symbolic_round)
-    budget_phrase = _phase_budget_phrase(phase_timeout_s)
     if detector == "logic":
-        return symbolic_section + base + iteration_section + goal_section + result_file_section + instrumentation_section + f"""
+        return symbolic_section + base + iteration_section + goal_section + budget_section + result_file_section + instrumentation_section + f"""
 
 ## Dynamic-validation scope — do not broaden the hunt
 
@@ -180,7 +223,7 @@ be able to distinguish the target's wrong behavior from infrastructure
 failure.
 """ + harness_tail
 
-    return symbolic_section + base + iteration_section + goal_section + result_file_section + instrumentation_section + f"""
+    return symbolic_section + base + iteration_section + goal_section + budget_section + result_file_section + instrumentation_section + f"""
 
 ## Dynamic-validation scope — do not broaden the hunt
 

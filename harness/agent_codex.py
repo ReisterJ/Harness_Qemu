@@ -30,7 +30,10 @@ Environment knobs:
   ``gpt-6-luna`` — the fast/affordable Codex model this pipeline uses for
   bulk runs; ``luna`` is accepted as an alias)
 * ``VULN_PIPELINE_CODEX_PROVIDER``       ``-c model_provider=<name>``
-* ``VULN_PIPELINE_CODEX_REASONING``      ``-c model_reasoning_effort=<low..max>``
+* ``VULN_PIPELINE_CODEX_REASONING``      ``-c model_reasoning_effort=<value>``
+  (default ``max``; ``default``/``none``/``off`` leave the choice to codex)
+* ``VULN_PIPELINE_CODEX_BUDGET_COMMITMENT``  ``0`` disables the codex-only
+  "spend the phase budget before concluding" prompt section
 * ``VULN_PIPELINE_CODEX_CONFIG``         inline ``$CODEX_HOME/config.toml``
 * ``VULN_PIPELINE_CODEX_CONFIG_FILE``    config.toml content from a host file
 * ``VULN_PIPELINE_CODEX_AUTH_FILE``      host ``auth.json`` copied into
@@ -79,6 +82,18 @@ def codex_provider() -> str | None:
     return value or None
 
 
+def codex_budget_commitment() -> bool:
+    """Whether the dynamic prompt tells codex to spend the phase budget.
+
+    On by default: the codex models in use end a phase after 8-13 tool calls
+    when the negative-status rule is the only stop condition, which wastes a
+    multi-hour budget.  ``VULN_PIPELINE_CODEX_BUDGET_COMMITMENT=0`` restores the
+    unstaged prompt (for A/B runs against the rule itself).
+    """
+    value = (os.environ.get("VULN_PIPELINE_CODEX_BUDGET_COMMITMENT") or "").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
 def codex_auth_file() -> str | None:
     value = os.environ.get("VULN_PIPELINE_CODEX_AUTH_FILE")
     return value or None
@@ -102,6 +117,14 @@ def codex_config_toml() -> str | None:
 
 DEFAULT_CODEX_MODEL = "gpt-6-luna"
 _CODEX_MODEL_ALIASES = {"luna": DEFAULT_CODEX_MODEL}
+# Highest value the CLI accepts for the model in use.  Measured on the same
+# prompt: low/medium 26, high 30, xhigh 51, max 78 reasoning tokens, and
+# `minimal` is rejected outright.  The codex-side default is `medium`; the
+# pipeline asks for the ceiling because a phase that stops after a dozen probes
+# wastes the run (see `_budget_commitment_section` in the dynamic prompt).
+DEFAULT_CODEX_REASONING = "max"
+# Explicit "let codex decide" spellings, for A/B runs against the harness default.
+_CODEX_REASONING_UNSET = ("default", "none", "off")
 
 
 def _resolve_codex_alias(value: str) -> str:
@@ -141,6 +164,20 @@ def codex_model(model: str | None) -> str | None:
     return value
 
 
+def codex_reasoning() -> str | None:
+    """Reasoning effort to request, or None to leave it to codex.
+
+    ``VULN_PIPELINE_CODEX_REASONING`` overrides; the spellings ``default`` /
+    ``none`` / ``off`` restore the codex-side default (``medium`` for the model
+    in use).  Unset means the ceiling: a codex phase that concludes after a few
+    probes never spends the budget it was given.
+    """
+    value = (os.environ.get("VULN_PIPELINE_CODEX_REASONING") or "").strip().lower()
+    if value in _CODEX_REASONING_UNSET:
+        return None
+    return value or DEFAULT_CODEX_REASONING
+
+
 def codex_argv(container: str, prompt: str, *, model: str | None,
                resume_thread: str | None = None) -> list[str]:
     argv = [
@@ -159,7 +196,7 @@ def codex_argv(container: str, prompt: str, *, model: str | None,
     ]
     if provider := codex_provider():
         argv += ["-c", f"model_provider={provider}"]
-    if reasoning := (os.environ.get("VULN_PIPELINE_CODEX_REASONING") or "").strip():
+    if reasoning := codex_reasoning():
         argv += ["-c", f"model_reasoning_effort={reasoning}"]
     if model:
         argv += ["-m", model]
