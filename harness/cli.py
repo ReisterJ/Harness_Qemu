@@ -47,7 +47,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import docker_ops, sandbox
-from .agent import agent_backend, color
+from .agent import DEFAULT_PHASE_TIMEOUT_S, agent_backend, color
 from .agent_codex import codex_budget_commitment, codex_reasoning
 from .artifacts import CrashArtifact, LogicArtifact, RunResult, StaticFinding
 from .asan import asan_excerpt, crash_reason, top_frame
@@ -1025,8 +1025,15 @@ def main() -> int:
     p_static.add_argument("--model", default=os.environ.get("VULN_PIPELINE_MODEL"),
                           help="Model string (required; or set VULN_PIPELINE_MODEL)")
     p_static.add_argument("--max-turns", type=int, default=None,
-                          help=("Optional opencode step cap for the static agent. "
+                          help=("Optional step cap for the static agent. "
                                 "Omitted means no step cap."))
+    p_static.add_argument("--phase-timeout", type=_positive_seconds,
+                          default=DEFAULT_PHASE_TIMEOUT_S, metavar="SECONDS",
+                          help=("Overall static-phase deadline in seconds "
+                                f"(default {DEFAULT_PHASE_TIMEOUT_S:.0f}s). The agent is "
+                                "told this budget and is expected to survey the whole "
+                                "attack surface before it reports; pass a smaller value "
+                                "for a quick smoke run."))
     p_static.add_argument("--results-dir", default="./results", help="Output root")
     p_static.add_argument("--docker-params", type=Path, default=None, metavar="PATH",
                           help="Override the target's docker-params.yaml")
@@ -1143,6 +1150,11 @@ def main() -> int:
                          help="Model string (required; or set VULN_PIPELINE_MODEL)")
     p_recon.add_argument("--max-turns", type=int, default=RECON_MAX_TURNS,
                          help=f"Recon-agent turn budget (default {RECON_MAX_TURNS})")
+    p_recon.add_argument("--phase-timeout", type=_positive_seconds,
+                         default=DEFAULT_PHASE_TIMEOUT_S, metavar="SECONDS",
+                         help=("Overall recon-phase deadline in seconds "
+                               f"(default {DEFAULT_PHASE_TIMEOUT_S:.0f}s); the agent is told "
+                               "this budget."))
     p_recon.add_argument("--engagement-context", type=Path, default=None,
                          help="Path to an authorization/engagement-scope file (see `run --help`)")
     p_recon.add_argument("--dangerously-no-sandbox", dest="dangerously_no_sandbox",
@@ -1399,8 +1411,23 @@ def _cmd_static(args) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     static_path = out_dir / "static_analysis.json"
     transcript_path = out_dir / "static_transcript.jsonl"
-    print(f"[static] Target: {target.name} (model={args.model})")
+    if agent_backend() == "codex":
+        print(
+            f"[static] Target: {target.name} (model={args.model}, backend=codex, "
+            f"reasoning={codex_reasoning() or 'codex default'})"
+        )
+    else:
+        print(f"[static] Target: {target.name} (model={args.model})")
     print(f"[static] Step cap: {'none' if not args.max_turns else args.max_turns}")
+    print(
+        "[static] Phase budget: "
+        + (f"{args.phase_timeout:.0f}s" if args.phase_timeout else "none")
+        + (
+            f", survey-commitment=on"
+            if agent_backend() == "codex" and codex_budget_commitment()
+            else ""
+        )
+    )
     try:
         prepare_target_image(target, rebuild=False)
         findings, result, timings, parse_error = asyncio.run(run_static_analysis(
@@ -1409,6 +1436,7 @@ def _cmd_static(args) -> int:
             max_turns=args.max_turns,
             agent_env=agent_env,
             container_name=f"static_{target.name}_standalone",
+            phase_timeout_s=args.phase_timeout,
             transcript_path=str(transcript_path),
             progress_prefix="[static]",
             system_prompt=build_system_prompt(args.engagement_context),

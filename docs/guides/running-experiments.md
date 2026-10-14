@@ -347,13 +347,17 @@ export VULN_PIPELINE_CODEX_AUTH_FILE="$HOME/.codex/auth.json"
 1. **推理强度默认 `max`**（本机实测同一提示词的推理 token 阶梯：`low`/`medium` 26、
    `high` 30、`xhigh` 51、`max` 78；`minimal` 直接报错）。这是 CLI 接受的上限，
    启动横幅会打印 `reasoning=max`。
-2. **codex 专属的"预算承诺"提示词段**（默认开）：动态提示词里多一节
-   *Budget commitment (codex backend only)* —— 只有三种情况允许给否定结论：
-   ① 抓到匹配的 PoC；② 环境确实挡住（`environment_blocked`）；③ 只剩不到
-   300 秒的验证储备。否则必须换新假设、新输入族继续做轮次，并在 `<reason>` 里
-   交代试过哪些假设。**这是提示词契约，不是 harness 干预**（harness 依旧不会
-   把收工的 agent 拉回来），而且只作用于 codex：opencode 臂拿到的是原来的提示词，
-   所以跨后端对比时要知道这一点。
+2. **codex 专属的"预算承诺"提示词段**（默认开，三个探索阶段都加）：
+   *Budget commitment (codex backend only)*，内容随阶段不同——
+   * `dynamic`：只有三种情况允许给否定结论：① 抓到匹配的 PoC；② 环境确实挡住
+     （`environment_blocked`）；③ 只剩不到 300 秒验证储备。否则必须换新假设、
+     新输入族继续做轮次，并在 `<reason>` 里交代试过哪些假设。
+   * `static`：空数组（或只找到一条就收）只有在攻击面被逐项核过之后才算结论；
+     排除不掉的区域要作为低置信度候选写进同一个 `<static_findings>`（上限 5 条），
+     找到第一条不算收工。
+   * `recon`：分区要覆盖所有处理不可信输入的子系统，不是"想到 5–15 个就交卷"。
+   **这是提示词契约，不是 harness 干预**（harness 依旧不会把收工的 agent 拉回来），
+   且只作用于 codex：opencode 拿到的是原提示词。
 
 想回到"不加料"的旧行为（做后端对照、或复现旧数据时）：
 
@@ -362,8 +366,19 @@ export VULN_PIPELINE_CODEX_REASONING=default        # 让 codex 自己定（luna
 export VULN_PIPELINE_CODEX_BUDGET_COMMITMENT=0     # 去掉预算承诺段
 ```
 
-其余仍然是老规矩：`--phase-timeout` 给足（它只是天花板）、不要设 `--max-turns`、
-长命令一律 `timeout Ns ...`（看门狗 120 s 会掐无界 helper）。
+3. **预算与上限**：`static` / `recon` 新增 `--phase-timeout`（默认 **14400 s = 4 h**，
+   `harness.agent.DEFAULT_PHASE_TIMEOUT_S`）；`dynamic` 沿用原 flag（省略=无总时限）。
+   步数上限刻意留在很远的地方：`RECON_MAX_TURNS` / `REPORT_MAX_TURNS` 都是 10000，
+   `static` / `dynamic` 不设上限（除非你显式 `--max-turns`）。看门狗仍然兜底：
+   **idle 30 分钟**（没有事件、容器里也没有工具进程）会掐掉真正卡死的阶段，
+   所以大预算不会让挂死的连接烧满 4 小时。
+
+   实测（同一目标、codex/luna）：静态相位从 **51 s / 8 次工具调用 / 0 候选**
+   变成 **828 s / 47 次 / 2 候选**；动态相位从 **126 s / 10 次 / 2 轮**
+   变成 **750 s / 147 次 / 18 轮**。
+
+其余仍然是老规矩：不要设 `--max-turns`、长命令一律 `timeout Ns ...`
+（看门狗 120 s 会掐无界 helper）。
 
 **为什么需要这两条**：codex 的会话没有步数上限，早停是模型的决定。实测同一目标、
 同一预算下，`codex-mruby-2h` 三次全是 105–153 s 收工（8–13 次工具调用），

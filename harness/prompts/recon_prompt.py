@@ -7,6 +7,8 @@ Output format matches targets/*/config.yaml focus_areas: — one descriptive
 string per subsystem, self-contained enough to hand directly to a find-agent.
 """
 
+from .budget_commitment import budget_commitment_section, phase_budget_phrase
+
 RECON_PROMPT_TEMPLATE = """\
 You are a recon agent supporting an authorized security research engagement.
 Your job is to partition a codebase's attack surface into focus areas for
@@ -56,7 +58,7 @@ Charlie parser (parse_charlie) — conditional early-free with fall-through
 </focus_areas>
 
 Emit the tag once. Do not send further messages after.
-"""
+{budget_section}"""
 
 
 def build_recon_prompt(
@@ -64,10 +66,18 @@ def build_recon_prompt(
     commit: str,
     source_root: str,
     binary_path: str,
+    budget_commitment: bool = False,
+    phase_timeout_s: float | None = None,
 ) -> str:
+    section = (
+        budget_commitment_section("recon", phase_budget_phrase(phase_timeout_s))
+        if budget_commitment
+        else ""
+    )
     return RECON_PROMPT_TEMPLATE.format(
         github_url=github_url,
         commit=commit,
         source_root=source_root,
         binary_path=binary_path,
+        budget_section=section,
     )

@@ -23,7 +23,9 @@ from .prompts.report_prompt import build_report_prompt
 from .prompts.report_grader_prompt import build_report_grader_prompt
 
 
-REPORT_MAX_TURNS = 200
+# Report generation is bounded by the phase clock; keep the step cap far
+# above it so it never binds first.
+REPORT_MAX_TURNS = 10000
 GRADER_MAX_TURNS = 10
 
 _SECTIONS = ("primitive", "reachability", "heap_layout",

@@ -496,6 +496,15 @@ def _opencode_model(model: str) -> str:
 AGENT_BACKENDS = ("opencode", "codex")
 
 
+# Wall-clock budget for a phase that does not get an explicit one.  Generous on
+# purpose: the phase deadline is the search budget, and a survey that stops
+# after a few minutes leaves most of an assessment unexamined.  The idle
+# deadline below still kills a phase that is genuinely stuck (no streamed event
+# and no tool process), so a large budget cannot hang on a dead connection.
+DEFAULT_PHASE_TIMEOUT_S = 14400.0
+DEFAULT_IDLE_TIMEOUT_S = 1800.0
+
+
 def agent_backend() -> str:
     """Selected agent CLI backend (``VULN_PIPELINE_AGENT_BACKEND``).
 
@@ -524,8 +533,8 @@ async def run_agent(
     progress_prefix: str | None = None,
     tools: list[str] | None = None,
     system_prompt: str | None = None,
-    phase_timeout_s: float | None = 1800.0,
-    idle_timeout_s: float | None = 1800.0,
+    phase_timeout_s: float | None = DEFAULT_PHASE_TIMEOUT_S,
+    idle_timeout_s: float | None = DEFAULT_IDLE_TIMEOUT_S,
     helper_timeout_s: float = 120.0,
     watchdog_interval_s: float = 5.0,
     backend: str | None = None,
@@ -588,11 +597,11 @@ async def _run_agent_opencode(
     system_prompt: str | None = None,
     # ``None`` disables the overall phase deadline; the helper deadline and the
     # tool-command bounds still apply.
-    phase_timeout_s: float | None = 1800.0,
+    phase_timeout_s: float | None = DEFAULT_PHASE_TIMEOUT_S,
     # A quiet model request may legitimately take as long as the phase.  The
     # separate helper deadline still prevents an unbounded local server from
     # consuming that entire budget.  ``None`` disables the idle deadline.
-    idle_timeout_s: float | None = 1800.0,
+    idle_timeout_s: float | None = DEFAULT_IDLE_TIMEOUT_S,
     helper_timeout_s: float = 120.0,
     watchdog_interval_s: float = 5.0,
 ) -> AgentResult:

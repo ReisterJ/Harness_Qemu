@@ -7,19 +7,19 @@ import json
 import re
 
 from ..artifacts import StaticFinding
+from .budget_commitment import budget_commitment_section, phase_budget_phrase
 from .find_prompt import build_find_prompt
 from .untrusted import make_nonce, untrusted_block
 
 
 def _phase_budget_phrase(phase_timeout_s: float | None) -> str:
-    """``"1800-second "``-style prefix for the phase-budget sentences.
+    """``"7200-second "``-style prefix for the phase-budget sentences.
 
     The section must state the budget the caller enforces instead of a stale
-    constant; with no enforced deadline the sentences carry no number.
+    constant; with no enforced deadline the sentences carry no number.  The
+    implementation is shared with the other codex budget sections.
     """
-    if phase_timeout_s and phase_timeout_s > 0:
-        return f"{int(phase_timeout_s)}-second "
-    return ""
+    return phase_budget_phrase(phase_timeout_s)
 
 
 def _goal_tracking_section() -> str:
@@ -62,34 +62,10 @@ def _budget_commitment_section(budget_phrase: str) -> str:
     against a multi-hour budget, while the same prompt under opencode spends
     1000 s+ and 130-250 tool calls.  The status contract is not wrong, but it
     needs an explicit floor on how much of the budget a negative conclusion may
-    leave unspent.
+    leave unspent.  The wording lives in ``budget_commitment`` so every codex
+    phase states the same rule.
     """
-    window = f"a {budget_phrase}budget" if budget_phrase else "a wall-clock budget"
-    return f"""
-
-## Budget commitment (codex backend only)
-
-This phase has {window} and you are expected to use it. A
-negative status is legitimate only when one of these holds:
-
-1. a matching PoC has been validated (the crash-result contract below), or
-2. the attempt is genuinely blocked by the environment (`environment_blocked`),
-   or
-3. less than the 300-second verification reserve remains on the phase clock.
-
-Short of that, keep validating. A single probe family — one control, one
-candidate input, one observation — is not enough to conclude that a hypothesis
-is refuted: form the next hypothesis, pick a genuinely different state or
-input family (a different entry, transform, chunk layout, ordering, size
-boundary, timing, or allocation churn; never a re-run of a command you already
-executed), run it, write the round record, and decide again. Cover what the
-candidate's root cause implies before you call it unreachable.
-
-In the final `<reason>`, name the hypotheses you actually tested and why the
-ones you did not test are not worth a probe. A phase that ends early with
-`not_reached` / `reached_no_crash` / `false_positive` while most of the budget
-is unspent reads as an abandoned attempt, not as evidence about the target.
-"""
+    return budget_commitment_section("validation", budget_phrase)
 
 
 def build_dynamic_validation_prompt(

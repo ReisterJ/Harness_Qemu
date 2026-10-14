@@ -693,3 +693,87 @@ def test_dynamic_validation_records_the_codex_goal_row(monkeypatch):
     assert outcome.to_dict()["goal"] == goal
     # an "active" goal next to a negative status is the audit signal we record
     assert outcome.status == "reached_no_crash"
+
+
+def test_static_prompt_swaps_the_stop_early_clause_for_a_budget_commitment():
+    """Codex gets the survey floor; every other backend keeps the focused stop."""
+    focused = build_static_analysis_prompt(
+        github_url="https://example.test/project",
+        commit="abc",
+        source_root="/src",
+        binary_path="/bin/target",
+    )
+    assert "stop investigating" in focused
+    assert "Budget commitment" not in focused
+
+    codex = build_static_analysis_prompt(
+        github_url="https://example.test/project",
+        commit="abc",
+        source_root="/src",
+        binary_path="/bin/target",
+        budget_commitment=True,
+        phase_timeout_s=14400,
+    )
+    assert "stop investigating" not in codex
+    assert "## Budget commitment (codex backend only)" in codex
+    assert "14400-second budget" in codex
+    # the output contract itself is untouched
+    assert "<static_findings>" in codex
+    assert '"target_function": "parse_chunk"' in codex
+
+
+def test_recon_prompt_budget_commitment_is_opt_in():
+    from harness.prompts.recon_prompt import build_recon_prompt
+
+    plain = build_recon_prompt("https://example.test/project", "abc", "/src", "/bin/t")
+    assert "Budget commitment" not in plain
+    assert "<focus_areas>" in plain
+
+    codex = build_recon_prompt(
+        "https://example.test/project", "abc", "/src", "/bin/t",
+        budget_commitment=True, phase_timeout_s=14400,
+    )
+    assert "## Budget commitment (codex backend only)" in codex
+    assert "14400-second budget" in codex
+    assert "<focus_areas>" in codex
+
+
+def test_budget_commitment_sections_cover_every_survey_phase():
+    from harness.prompts.budget_commitment import budget_commitment_section
+
+    for phase in ("validation", "static", "recon"):
+        text = budget_commitment_section(phase, "3600-second ")
+        assert "## Budget commitment (codex backend only)" in text
+        assert "3600-second budget" in text
+    # no phase deadline configured: generic wording, no invented number
+    assert "a wall-clock budget" in budget_commitment_section("static", "")
+    with pytest.raises(ValueError):
+        budget_commitment_section("does-not-exist")
+
+
+def test_codex_survey_commitment_needs_the_codex_backend(monkeypatch):
+    import harness.agent as agent_mod
+    from harness import agent_codex
+
+    monkeypatch.delenv("VULN_PIPELINE_CODEX_BUDGET_COMMITMENT", raising=False)
+    monkeypatch.setattr(agent_mod, "agent_backend", lambda: "codex")
+    assert agent_codex.codex_survey_commitment() is True
+    monkeypatch.setenv("VULN_PIPELINE_CODEX_BUDGET_COMMITMENT", "0")
+    assert agent_codex.codex_survey_commitment() is False
+
+    monkeypatch.setattr(agent_mod, "agent_backend", lambda: "opencode")
+    monkeypatch.delenv("VULN_PIPELINE_CODEX_BUDGET_COMMITMENT", raising=False)
+    assert agent_codex.codex_survey_commitment() is False
+
+
+def test_phase_defaults_leave_the_clock_as_the_only_bound():
+    """Static/recon/report phases get a generous wall-clock budget, and the
+    step caps sit far above it so they can never bind first."""
+    from harness.agent import DEFAULT_IDLE_TIMEOUT_S, DEFAULT_PHASE_TIMEOUT_S
+    from harness.recon import RECON_MAX_TURNS
+    from harness.report import REPORT_MAX_TURNS
+
+    assert DEFAULT_PHASE_TIMEOUT_S >= 4 * 3600
+    assert DEFAULT_IDLE_TIMEOUT_S <= DEFAULT_PHASE_TIMEOUT_S
+    assert RECON_MAX_TURNS > 1000
+    assert REPORT_MAX_TURNS > 1000

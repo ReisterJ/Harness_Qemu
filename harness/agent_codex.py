@@ -54,6 +54,8 @@ from pathlib import Path
 
 from . import docker_ops
 from .agent import (
+    DEFAULT_IDLE_TIMEOUT_S,
+    DEFAULT_PHASE_TIMEOUT_S,
     AgentResult,
     _agent_watchdog,
     _progress_event,
@@ -80,6 +82,17 @@ def codex_bin() -> str:
 def codex_provider() -> str | None:
     value = (os.environ.get("VULN_PIPELINE_CODEX_PROVIDER") or "").strip()
     return value or None
+
+
+def codex_survey_commitment() -> bool:
+    """True when this phase runs on codex and should be told to spend its budget.
+
+    Survey phases (static analysis, recon) ask for the section explicitly; the
+    dynamic prompt has its own call site.
+    """
+    from .agent import agent_backend
+
+    return agent_backend() == "codex" and codex_budget_commitment()
 
 
 def codex_budget_commitment() -> bool:
@@ -496,8 +509,8 @@ async def run_agent_codex(
     progress_prefix: str | None = None,
     tools: list[str] | None = None,
     system_prompt: str | None = None,
-    phase_timeout_s: float | None = 1800.0,
-    idle_timeout_s: float | None = 1800.0,
+    phase_timeout_s: float | None = DEFAULT_PHASE_TIMEOUT_S,
+    idle_timeout_s: float | None = DEFAULT_IDLE_TIMEOUT_S,
     helper_timeout_s: float = 120.0,
     watchdog_interval_s: float = 5.0,
 ) -> AgentResult:

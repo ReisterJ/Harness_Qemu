@@ -91,16 +91,31 @@ authenticate through `env_key` skip the login probe.
   least one round record" floor) or the resume nudge re-added as an explicit
   opt-in.
 - **Budget commitment (codex-only, default on)** — because that spread is so
-  wide, the codex backend's dynamic prompt carries an extra section: a negative
-  status is only legitimate with a validated PoC, an environment block, or
-  under the 300 s verification reserve; otherwise the agent keeps forming new
-  hypotheses and writing round records. It is a *prompt contract*, not harness
-  steering (the harness still never re-prompts), and it exists only for codex —
-  opencode arms keep the unstaged prompt, so a backend comparison is not
-  measuring the same instruction set. Set
-  `VULN_PIPELINE_CODEX_BUDGET_COMMITMENT=0` to run codex without it. The
-  run banner prints `backend=codex, reasoning=…, budget-commitment=…` so the
+  wide, every codex survey phase carries an extra prompt section saying what a
+  conclusion is allowed to cost:
+  * `dynamic` — a negative status needs a validated PoC, an environment block,
+    or fewer than the 300 s verification reserve left on the clock; otherwise
+    the agent forms the next hypothesis and writes the next round record.
+  * `static` — an empty (or single-candidate) `<static_findings>` is only
+    credible after the stated attack surface has been worked through; areas
+    that cannot be ruled out belong in the array as low-confidence candidates.
+  * `recon` — the partition must account for every subsystem that consumes
+    untrusted input, not the first 5-15 that come to mind.
+  It is a *prompt contract*, not harness steering (the harness still never
+  re-prompts), and it exists only for codex — opencode phases keep the
+  unstaged prompt, so a backend comparison is not measuring the same
+  instruction set. Set `VULN_PIPELINE_CODEX_BUDGET_COMMITMENT=0` to run codex
+  without it. The static and dynamic banners print
+  `backend=codex, reasoning=…, budget-commitment/survey-commitment=…` so the
   configuration is visible in every `run.log`.
+- **Phase budgets and caps** — `static` and `recon` accept `--phase-timeout`
+  (default 4 h, `harness.agent.DEFAULT_PHASE_TIMEOUT_S`); `dynamic` keeps its
+  own flag where *omitted* means no overall deadline. The idle watchdog
+  (30 min without a streamed event and without a tool process) still kills a
+  genuinely stuck phase, so a large budget cannot hang on a dead connection.
+  Step caps are deliberately far above the clock: `RECON_MAX_TURNS` and
+  `REPORT_MAX_TURNS` are 10 000, and `static`/`dynamic` have no step cap unless
+  `--max-turns` is passed.
 - **Reasoning effort** — the adapter asks for `max`, the top of the ladder the
   CLI accepts for the model in use (measured on one prompt: `low`/`medium` 26,
   `high` 30, `xhigh` 51, `max` 78 reasoning tokens; `minimal` is rejected).

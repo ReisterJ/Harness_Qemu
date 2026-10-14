@@ -3,6 +3,7 @@
 """Prompt for the source-only half of the split find phase."""
 from __future__ import annotations
 
+from .budget_commitment import budget_commitment_section, phase_budget_phrase
 from .untrusted import make_nonce, untrusted_block
 from .runtime_context import runtime_contract_section
 
@@ -53,12 +54,7 @@ candidate when the source does not support one.
 
 Stay focused on the supplied focus area and the concrete entry point. Do not
 read the entire repository, exhaustive test corpus, changelog, or unrelated
-subsystems. Inspect the entry point, the relevant call chain, and the small
-number of helpers needed to prove or reject a hypothesis. After that focused
-review, stop investigating and emit the structured result. The output tag is
-more important than additional speculative exploration: if the evidence is
-not sufficient for a defensible candidate, emit an empty JSON array. Never
-end with a prose discussion or an unfinished hypothesis.
+subsystems.{completion_section}
 
 ## Output contract
 
@@ -107,6 +103,15 @@ already dynamically reproduced.
 """
 
 
+FOCUSED_COMPLETION = """\
+Inspect the entry point, the relevant call chain, and the small
+number of helpers needed to prove or reject a hypothesis. After that focused
+review, stop investigating and emit the structured result. The output tag is
+more important than additional speculative exploration: if the evidence is
+not sufficient for a defensible candidate, emit an empty JSON array. Never
+end with a prose discussion or an unfinished hypothesis."""
+
+
 def build_static_analysis_prompt(
     *,
     github_url: str,
@@ -118,6 +123,8 @@ def build_static_analysis_prompt(
     known_bugs: list[str] | None = None,
     attack_surface: str | None = None,
     runtime_context: dict | None = None,
+    budget_commitment: bool = False,
+    phase_timeout_s: float | None = None,
 ) -> str:
     """Build the source-only prompt, isolating model-authored hints."""
     focus_section = (
@@ -144,6 +151,17 @@ def build_static_analysis_prompt(
             f"{untrusted_block(known, nonce)}\n"
         )
 
+    if budget_commitment:
+        completion = (
+            "\nWork through the whole surface before concluding: the phase has a\n"
+            f"{phase_budget_phrase(phase_timeout_s)}budget and the review is expected to\n"
+            "use it (see the budget commitment section at the end). Keep reading the next\n"
+            "parser, entry point, or state transition until the surface is covered or only\n"
+            "the verification reserve remains."
+        )
+    else:
+        completion = FOCUSED_COMPLETION
+
     prompt = STATIC_ANALYSIS_PROMPT.format(
         github_url=github_url,
         commit=commit,
@@ -153,7 +171,12 @@ def build_static_analysis_prompt(
         focus_section=focus_section,
         hints_section=hints_section,
         known_bugs_section=known_bugs_section,
+        completion_section=completion,
     ) + runtime_contract_section(runtime_context)
+    if budget_commitment:
+        prompt += budget_commitment_section(
+            "static", phase_budget_phrase(phase_timeout_s)
+        )
     if detector == "logic":
         prompt += """
 

@@ -8,7 +8,14 @@ import re
 import time
 
 from . import sandbox
-from .agent import AgentResult, parse_xml_tag, run_agent
+from .agent import (
+    DEFAULT_IDLE_TIMEOUT_S,
+    DEFAULT_PHASE_TIMEOUT_S,
+    AgentResult,
+    parse_xml_tag,
+    run_agent,
+)
+from .agent_codex import codex_survey_commitment
 from .artifacts import StaticFinding
 from .config import TargetConfig
 from .prompts.static_analysis_prompt import build_static_analysis_prompt
@@ -66,6 +73,7 @@ async def run_static_analysis(
     progress_prefix: str | None = None,
     system_prompt: str | None = None,
     max_resume_attempts: int = 20,
+    phase_timeout_s: float | None = DEFAULT_PHASE_TIMEOUT_S,
 ) -> tuple[list[StaticFinding], AgentResult, dict[str, float], str | None]:
     """Run source-only analysis in a separate agent container.
 
@@ -95,6 +103,8 @@ async def run_static_analysis(
             known_bugs=known_bugs if known_bugs is not None else target.known_bugs,
             attack_surface=target.attack_surface,
             runtime_context=target.runtime_context(),
+            budget_commitment=codex_survey_commitment(),
+            phase_timeout_s=phase_timeout_s,
         )
         started = time.time()
         result = await run_agent(
@@ -107,6 +117,8 @@ async def run_static_analysis(
             system_prompt=system_prompt,
             max_resume_attempts=max_resume_attempts,
             tools=["Read"],
+            phase_timeout_s=phase_timeout_s,
+            idle_timeout_s=DEFAULT_IDLE_TIMEOUT_S,
         )
         timings["static_analysis"] = time.time() - started
 
