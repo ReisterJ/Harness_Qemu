@@ -1,8 +1,10 @@
 # 状态门控型漏洞解剖：libavc 62290 与 mruby 57672
 
 > 2026-10-14。两个"卡住"的目标，机制均已用插桩/源码逐行确认。
-> 相关：[`running-experiments.md`](../guides/running-experiments.md)、
-> [`experiment-records/2026-10-09-mruby-57672-static-report-versions.md`](experiment-records/2026-10-09-mruby-57672-static-report-versions.md)。
+> 相关：漏洞报告 [`vuln-report-libavc-62290.md`](vuln-report-libavc-62290.md)、
+> [`vuln-report-mruby-57672.md`](vuln-report-mruby-57672.md)；
+> 实验全过程与数据 [`experiment-account-57672-62290.md`](experiment-account-57672-62290.md)；
+> [`../guides/running-experiments.md`](../guides/running-experiments.md)（实验手册）。
 
 ## TL;DR
 
