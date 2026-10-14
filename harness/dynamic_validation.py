@@ -152,7 +152,7 @@ async def run_dynamic_validation(
             container, candidate, iteration_limit, target.detector
         )
         symbolic_context = (
-            _prepare_prebuilt_symcc_protocol(container, target)
+            _prepare_prebuilt_symcc_protocol(container, target, phase_timeout_s)
             if symbolic_provider == "symcc"
             else symbolic_session.prepare_agent(container) if symbolic_session else None
         )
@@ -557,6 +557,7 @@ async def _run_harness_managed_symcc(
     transcript_path: str | None,
     progress_prefix: str | None,
     symbolic_result_path: str | None,
+    phase_timeout_s: float | None = None,
 ) -> tuple[AgentResult, dict[str, float]]:
     """Run the host-owned SymCC/agent feedback loop.
 
@@ -565,9 +566,15 @@ async def _run_harness_managed_symcc(
     clean target, and exposes only bounded observations on the next round.
     This keeps provider invocation deterministic while retaining the agent's
     role in source understanding and hypothesis refinement.
+
+    Currently unreferenced: the prebuilt protocol path replaced this loop.
+    The round budget follows the caller's phase budget (``None`` = no overall
+    deadline) instead of the 1800-second constant it used to pin.
     """
     started = time.time()
-    deadline = time.monotonic() + 1800.0
+    deadline = (
+        None if not phase_timeout_s else time.monotonic() + float(phase_timeout_s)
+    )
     merged = AgentResult()
     feedback: dict | None = None
     rounds = 0
@@ -579,9 +586,14 @@ async def _run_harness_managed_symcc(
     planner_max_turns = max_turns
 
     for round_id in range(1, iteration_limit + 1):
-        remaining = deadline - time.monotonic()
+        remaining = (
+            float("inf") if deadline is None else deadline - time.monotonic()
+        )
         if remaining <= 15:
-            merged.error = "agent/model_blocked: phase exceeded 1800s"
+            merged.error = (
+                "agent/model_blocked: phase exceeded "
+                f"{float(phase_timeout_s or 0):.0f}s"
+            )
             break
 
         prompt = build_symcc_planner_prompt(
@@ -598,9 +610,9 @@ async def _run_harness_managed_symcc(
         )
         # Give the semantic planner enough time to stage a real source slice.
         # SymCC and the clean-target PoC phase still need a substantial part of
-        # the fixed 1800-second budget, so this is intentionally a single
-        # bounded planning turn in the normal case rather than eight short
-        # turns that repeatedly rediscover the same source facts.
+        # the phase budget, so this is intentionally a single bounded planning
+        # turn in the normal case rather than eight short turns that
+        # repeatedly rediscover the same source facts.
         agent_budget = min(600.0, max(90.0, remaining - 900.0))
         try:
             round_result = await asyncio.wait_for(
@@ -757,8 +769,11 @@ async def _run_harness_managed_symcc(
         if crash_present:
             break
 
-        if time.monotonic() >= deadline:
-            merged.error = "agent/model_blocked: phase exceeded 1800s"
+        if deadline is not None and time.monotonic() >= deadline:
+            merged.error = (
+                "agent/model_blocked: phase exceeded "
+                f"{float(phase_timeout_s or 0):.0f}s"
+            )
             break
 
     merged.finished_at = time.time()
@@ -1670,7 +1685,7 @@ def _collect_protocol_coverage(
 
 
 def _prepare_prebuilt_symcc_protocol(
-    container: str, target: TargetConfig
+    container: str, target: TargetConfig, phase_timeout_s: float | None = None
 ) -> dict[str, Any]:
     """Validate prebuilt executables and expose the request/response client."""
     config = target.symcc_runtime or {}
@@ -1773,7 +1788,15 @@ def _prepare_prebuilt_symcc_protocol(
     if rc:
         raise RuntimeError(f"cannot remove target VCS metadata from dynamic view: {err[-500:]}")
 
-    docker_ops.write_file(container, RUNNER_PATH, protocol_runner_script())
+    # The wrapper's blocking wait must not bind before the phase budget: give
+    # it the phase deadline plus a minute of slack, or the historical default
+    # when the phase is unbounded.
+    wait_seconds = (
+        1800 if not phase_timeout_s else max(60, int(float(phase_timeout_s)) + 60)
+    )
+    docker_ops.write_file(
+        container, RUNNER_PATH, protocol_runner_script(wait_seconds=wait_seconds)
+    )
     rc, _out, err = docker_ops.exec_sh(
         container, f"chmod 0555 -- {shlex.quote(RUNNER_PATH)}", timeout=15
     )

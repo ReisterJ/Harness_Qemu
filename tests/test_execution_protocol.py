@@ -1,6 +1,7 @@
 """Tests for harness-owned dynamic input requests and prebuilt SymCC runs."""
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -877,3 +878,42 @@ def test_iteration_limit_reaches_the_container_contract(monkeypatch):
     contract = json.loads(written[contract_path])
     assert contract["max_iterations"] == 1_000_000
     assert contract["round_budget"] == "bounded"
+
+
+def test_protocol_runner_wait_follows_the_phase_budget(monkeypatch):
+    """The container-side run-input wait must not bind before the phase.
+
+    It used to be pinned at 1800s regardless of --phase-timeout, so a
+    two-hour phase could still have a request fail early.  The wrapper now
+    bakes in the phase budget plus one minute of slack, and keeps the
+    historical default for unbounded phases.
+    """
+    from harness.dynamic_validation import _prepare_prebuilt_symcc_protocol
+    from harness.execution_protocol import protocol_runner_script
+
+    assert b"EXECUTION_PROTOCOL_WAIT_SECONDS:-1800" in protocol_runner_script()
+    assert (
+        b"EXECUTION_PROTOCOL_WAIT_SECONDS:-7260"
+        in protocol_runner_script(wait_seconds=7260)
+    )
+
+    written: dict[str, bytes] = {}
+    monkeypatch.setattr(docker_ops, "exec_sh", lambda *a, **k: (0, "", ""))
+    monkeypatch.setattr(
+        docker_ops, "write_file",
+        lambda _c, path, data, *a, **k: written.setdefault(path, data),
+    )
+
+    target = SimpleNamespace(
+        binary_path="/out/svc_dec_fuzzer_clean",
+        coverage_binary_path="/out/svc_dec_fuzzer_cov",
+        commit="deadbeef",
+        source_root="/src/libavc",
+        coverage_objects=None,
+        symcc_runtime={"binary_path": "/out/svc_dec_fuzzer_symcc",
+                       "commit": "deadbeef",
+                       "program_args": ["{input_file}"]},
+    )
+    _prepare_prebuilt_symcc_protocol("target", target, 7200)
+    runner = written["/work/validation/run-input"]
+    assert b"EXECUTION_PROTOCOL_WAIT_SECONDS:-7260" in runner

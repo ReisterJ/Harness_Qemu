@@ -130,7 +130,14 @@ def shell_argv(argv: list[str]) -> str:
     return " ".join(shlex.quote(item) for item in argv)
 
 
-def protocol_runner_script() -> bytes:
+def protocol_runner_script(wait_seconds: int = 1800) -> bytes:
+    """The `run-input` wrapper.
+
+    ``wait_seconds`` is how long the wrapper blocks for a response before
+    giving up with exit 124.  Callers pass a value derived from the phase
+    budget so the wrapper can never become the binding deadline; the
+    ``EXECUTION_PROTOCOL_WAIT_SECONDS`` environment variable still overrides it.
+    """
     return b'''#!/bin/sh
 set -eu
 [ "$#" -eq 1 ] || { echo "usage: /work/validation/run-input REQUEST.json" >&2; exit 2; }
@@ -150,7 +157,7 @@ if [ -f "$processed" ]; then
 fi
 [ ! -f "$pending" ] || cmp -s -- "$request" "$pending" || { echo "request id already pending" >&2; exit 3; }
 cp -- "$request" "$pending"
-wait_seconds=${EXECUTION_PROTOCOL_WAIT_SECONDS:-1800}
+wait_seconds=${EXECUTION_PROTOCOL_WAIT_SECONDS:-__WAIT_SECONDS__}
 elapsed=0
 while [ "$elapsed" -lt "$wait_seconds" ]; do
   [ ! -f "$response" ] || { cat "$response"; exit 0; }
@@ -158,7 +165,7 @@ while [ "$elapsed" -lt "$wait_seconds" ]; do
 done
 echo "execution protocol timed out waiting for $name" >&2
 exit 124
-'''
+'''.replace(b"__WAIT_SECONDS__", str(int(wait_seconds)).encode())
 
 
 def protocol_template(default_args: list[str] | None = None) -> bytes:

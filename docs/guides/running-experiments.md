@@ -386,9 +386,18 @@ export VULN_PIPELINE_CODEX_BUDGET_COMMITMENT=0     # 去掉预算承诺段
 3. **预算与上限**：`static` / `recon` 新增 `--phase-timeout`（默认 **14400 s = 4 h**，
    `harness.agent.DEFAULT_PHASE_TIMEOUT_S`）；`dynamic` 沿用原 flag（省略=无总时限）。
    步数上限刻意留在很远的地方：`RECON_MAX_TURNS` / `REPORT_MAX_TURNS` 都是 10000，
-   `static` / `dynamic` 不设上限（除非你显式 `--max-turns`）。看门狗仍然兜底：
-   **idle 30 分钟**（没有事件、容器里也没有工具进程）会掐掉真正卡死的阶段，
-   所以大预算不会让挂死的连接烧满 4 小时。
+   `static` / `dynamic` 不设上限（除非你显式 `--max-turns`）。看门狗仍然兜底，
+   但两个阶段的 stall 检测口径不同：
+
+   | 阶段 | stall 检测（"没有事件且容器内没有进程在跑"多久后掐断） |
+   |---|---|
+   | `static` / `recon` | 固定 30 分钟（`DEFAULT_IDLE_TIMEOUT_S`） |
+   | `dynamic` | 跟随 `--phase-timeout`；省略该 flag = 不设 stall 检测（只有 helper 看门狗与单命令 timeout 仍然生效） |
+
+   容器里只要还有进程在跑（例如一条 `timeout 600s ...` 的 fuzz 命令、或协议 worker 正在跑 SymCC），
+   stall 检测就不会触发，所以它只掐真正挂死的会话。另外两点：
+   `--max-iterations` 的正值按字面生效（不再被钳到 100，见 §4.2 参数表）；
+   容器内 `run-input` 的等待上限同样跟随阶段预算（预算 + 60 s，缺省 1800 s），因此它不会先于阶段预算失败。
 
    实测（同一目标、codex/luna）：静态相位从 **51 s / 8 次工具调用 / 0 候选**
    变成 **828 s / 47 次 / 2 候选**；动态相位从 **126 s / 10 次 / 2 轮**
@@ -493,6 +502,7 @@ PY
 | 容器里 CLI 报 TLS/证书错误（`workspace routing discovery failed`、`error sending request`） | 目标镜像缺 CA 根证书（精简镜像没装 `ca-certificates`）；agent 层会自动补上基底的 bundle（`harness/agent_image.py`），只在目标镜像没有时才写 |
 | 同一目标并行 `dynamic` 互相干扰 | 容器名固定；顺序跑或改用 `run --runs N --parallel` |
 | 阶段被截断（`agent/model_blocked: phase exceeded Ns`） | 到时限了；这是"未完成"不是"没找到"，统计时单列 |
+| `execution protocol timed out waiting for <request>` | `run-input` 等响应超时（上限 = 阶段预算 + 60 s；未设预算时 1800 s）。通常说明协议 worker 已退出——查容器内 worker 进程与 harness 日志，而不是加大预算 |
 | codex 臂**每次都**以 `agent/model_blocked: phase exceeded Ns` 结束 | 预期行为：codex 不会自己认输（预算承诺段要求用完预算），没找到的 run 一律等到时限。别按"是否正常退出"统计，按"有没有可用 PoC / 锚点命中"统计 |
 | codex 后端启动 3 秒即失败：`codex backend: not authenticated in the agent container` | 认证 env 没进容器。opencode 后端用 `ANTHROPIC_API_KEY`/`DEEPSEEK_API_KEY` 等；codex 需要 `OPENAI_API_KEY` 或 `VULN_PIPELINE_CODEX_AUTH_FILE=$HOME/.codex/auth.json`（`harness/auth.py` 只转发它认识的 key，其余不转发）。写成脚本时注意 env 不跨 shell 保留，建议在启动脚本里显式 export |
 
