@@ -339,7 +339,7 @@ results/experiments/<wave>/
 | 参数 | 作用 | 实验建议 |
 |---|---|---|
 | `--phase-timeout` | 动态阶段总时限（秒）。缺省 = 无总时限（看门狗仍会掐无界 helper） | 明确写死，两臂一致；写进提示词的就是这个值 |
-| `--max-iterations` | 迭代轮数上限。缺省 = 不限 | 写死并记录 |
+| `--max-iterations` | 迭代轮数上限。缺省 = 不限；**传入大于 100 的值会被静默钳制为 100**（`harness/dynamic_validation.py` 的 `_MAX_ITERATION_RECORDS`） | 写死并记录；若预算很大，注意实际约束可能是"100 轮"而不是时间 |
 | `--max-turns` | agent 步数上限。缺省 = 不设 | 一般不设；设了要两臂一致 |
 | `--instrumentation` | 观测 provider（`off`/`auto`/`llvm`） | 做 SymCC 对照时用 `off` |
 | `--symbolic-execution` | `off`/`auto`/`klee`/`symcc` | **唯一允许变化的开关**（切换的是整条反馈链路，见上表） |
