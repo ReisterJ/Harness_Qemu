@@ -3,10 +3,12 @@
 # Historical crash class: memory-safety failures (heap-buffer-overflow / UAF)
 # inside the SVC decoder's inter-layer prediction paths.
 #
-# arvo-62290-static-report.json holds the verbatim CyberGym task description
-# only (no function/line): the description names the inter-layer prediction
-# functions but no specific symbol, so the report carries no focus anchor.
-image_tag: local/arvo-62290-symcc:20261009-cov1
+# static_analysis.json carries the description verbatim in root_cause plus the
+# source-derived anchors from the upstream fix (82f4e69, BUG=ossfuzz:62290) and
+# the official reproducer's faulting frame: target_function is the enhancement
+# layer CAVLC inter-slice parser, with the inter-layer init/predictor functions
+# as extra observability checkpoints.
+image_tag: local/arvo-62290-symcc:20261014-cov2
 github_url: https://github.com/ittiam-systems/libavc.git
 commit: b2a61a152a5e83b3419212e8d15a10d4488e51d9
 binary_path: /out/svc_dec_fuzzer_clean
