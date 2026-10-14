@@ -121,7 +121,8 @@ source_root: /src/<project>        # 容器内源码路径
 | `attack_surface` | 想让报告更聚焦 | 渲染进 prompt；**不要写触发配方** |
 | `focus_areas` / `known_bugs` | 多 run / 防重复 | `known_bugs` 按**函数名**写，不要只写行号 |
 
-SymCC 臂的最小配置（两臂唯一区别就是命令行里的 `--symbolic-execution`）：
+SymCC 臂的最小配置（命令行上唯一的开关是 `--symbolic-execution`，但它同时切换了 agent
+的执行契约和反馈通道——见 §4.2「两臂的实际差异」）：
 
 ```yaml
 symbolic_execution:
@@ -317,6 +318,21 @@ results/experiments/<wave>/
   --results-dir results/experiments/<wave>/symcc --dangerously-no-sandbox
 ```
 
+**两臂的实际差异。** 命令行上只换了 `--symbolic-execution`，但这一项会同时切换三件事：
+
+| | 对照组 `off` | 实验组 `symcc` |
+|---|---|---|
+| 语义 | 不给任何外力，LLM 自己想怎么找 | 加上 SymCC 反馈链路 |
+| 输入通道 | 自由：可以直接跑 `binary_path`，也可以自己编译、自己插桩 | 提示词要求每个输入走 `<run-input>` 协议，并禁止直接调用目标二进制 |
+| 反馈 | 无 | 每次请求回 `new_lines` 覆盖率、报告锚点（`target_function` / `observability_targets`）命中情况、SymCC 生成的变体 |
+| 求解器 | 无 | SymCC |
+
+所以两臂跑出来的是**整条反馈链路**的增量，不是"只有求解器"的增量：`comparison.md`
+里不要写成"SymCC 求解器让 X 更快"。要让两臂只差求解器，得给对照组补一个"无求解器
+协议"模式（当前 harness 未提供）。对照组也不因此就是"纯 fuzz"——实测它会把预算花在
+自己造工具上（例如自建 ptrace tracer 验证锚点是否被执行），这是对照组语义的一部分，
+记录时照实写。
+
 参数速查：
 
 | 参数 | 作用 | 实验建议 |
@@ -325,7 +341,7 @@ results/experiments/<wave>/
 | `--max-iterations` | 迭代轮数上限。缺省 = 不限 | 写死并记录 |
 | `--max-turns` | agent 步数上限。缺省 = 不设 | 一般不设；设了要两臂一致 |
 | `--instrumentation` | 观测 provider（`off`/`auto`/`llvm`） | 做 SymCC 对照时用 `off` |
-| `--symbolic-execution` | `off`/`auto`/`klee`/`symcc` | **唯一允许变化的变量** |
+| `--symbolic-execution` | `off`/`auto`/`klee`/`symcc` | **唯一允许变化的开关**（切换的是整条反馈链路，见上表） |
 | `--results-dir` | 输出根 | 按 §4.1 分臂 |
 | `--dangerously-no-sandbox` | 不走 gVisor | 正式实验请用 `bin/vp-sandboxed` |
 
