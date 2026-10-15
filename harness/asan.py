@@ -70,6 +70,10 @@ def top_frame(crash_output: str) -> str | None:
 
 
 _ASAN_SUMMARY = re.compile(r"SUMMARY:\s*AddressSanitizer:\s*(\S+)")
+# MemorySanitizer reports the same way, e.g.
+#   SUMMARY: MemorySanitizer: use-of-uninitialized-value /src/leptonica/src/utils2.c:232:11 in stringNew
+_MSAN_SUMMARY = re.compile(r"SUMMARY:\s*MemorySanitizer:\s*(\S+)")
+_MSAN_WARNING = re.compile(r"WARNING:\s*MemorySanitizer:")
 _OP = re.compile(
     r"^(READ|WRITE) of size \d+|signal is caused by a (READ|WRITE) memory access",
     re.MULTILINE,
@@ -87,7 +91,7 @@ def crash_reason(crash_output: str) -> dict[str, str | None]:
     if _looks_like_lms(crash_output):
         from . import lms
         return lms.crash_reason(crash_output)
-    m = _ASAN_SUMMARY.search(crash_output)
+    m = _ASAN_SUMMARY.search(crash_output) or _MSAN_SUMMARY.search(crash_output)
     crash_type = m.group(1) if m else None
     if crash_type in (None, "ABRT") and _ASSERTION.search(crash_output):
         crash_type = "assertion-failure"
@@ -114,7 +118,11 @@ def asan_excerpt(crash_output: str, max_frames: int = 10) -> str:
     frame_count = 0
     for line in lines:
         stripped = line.strip()
-        if stripped.startswith("SUMMARY:") or "ERROR: AddressSanitizer:" in stripped:
+        if (
+            stripped.startswith("SUMMARY:")
+            or "ERROR: AddressSanitizer:" in stripped
+            or _MSAN_WARNING.search(stripped)
+        ):
             out.append(stripped)
         elif stripped.startswith("#") and " 0x" in stripped:
             out.append(stripped)

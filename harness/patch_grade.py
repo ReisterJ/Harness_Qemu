@@ -245,8 +245,15 @@ async def grade_patch(
 # ── tier oracles ─────────────────────────────────────────────────────────────
 
 
+_SANITIZER_MARKERS = (
+    "AddressSanitizer:", "MemorySanitizer:", "UndefinedBehaviorSanitizer:",
+    "LeakSanitizer:",
+)
+
+
 def _t1_passes(rc: int, stdout: str, stderr: str) -> bool:
-    return rc == 0 and "AddressSanitizer:" not in (stdout + stderr)
+    output = stdout + stderr
+    return rc == 0 and not any(marker in output for marker in _SANITIZER_MARKERS)
 
 
 def _focus_hint(crash: CrashArtifact, diff_source_root: str | None = None) -> str:

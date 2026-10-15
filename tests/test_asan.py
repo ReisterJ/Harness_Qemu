@@ -188,3 +188,47 @@ def test_lms_use_after_free_class():
     from harness import asan
     sample = "[ERR][T]Use after free error detected\n"
     assert asan.crash_reason(sample)["crash_type"] == "Use-after-free-error-detected"
+
+
+# ── MemorySanitizer (same report shape as ASan) ──────────────────────────────
+
+MSAN_USE_OF_UNINITIALIZED = """\
+Uninitialized bytes in __interceptor_strlen at offset 8192 inside [0x725000000000, 8193)
+==9==WARNING: MemorySanitizer: use-of-uninitialized-value
+    #0 0x8bd438 in stringNew /src/leptonica/src/utils2.c:232:11
+    #1 0x8be250 in stringReplace /src/leptonica/src/utils2.c:354:18
+    #2 0x5f665e in pixSetText /src/leptonica/src/pix1.c:1549:5
+    #3 0x6deeb6 in pixaDisplayTiledInRows /src/leptonica/src/pixafunc2.c:882:5
+
+  Uninitialized value was created by a heap allocation
+    #0 0x4d22d0 in realloc /src/llvm-project/compiler-rt/lib/msan/msan_interceptors.cpp:878:3
+    #1 0x7d9cdfa95333  (/lib/x86_64-linux-gnu/libc.so.6+0x76333)
+
+SUMMARY: MemorySanitizer: use-of-uninitialized-value /src/leptonica/src/utils2.c:232:11 in stringNew
+Exiting
+"""
+
+
+def test_msan_crash_reason():
+    from harness import asan
+    reason = asan.crash_reason(MSAN_USE_OF_UNINITIALIZED)
+    assert reason["crash_type"] == "use-of-uninitialized-value"
+    assert reason["operation"] is None
+
+
+def test_msan_frames_stop_at_the_origin_section():
+    from harness import asan
+    frames = asan.project_frames(MSAN_USE_OF_UNINITIALIZED, n=3)
+    assert frames[0].startswith("stringNew ")
+    assert "/src/leptonica/src/utils2.c:232" in frames[0]
+    # The origin section restarts at #0; its allocator frames must not leak in.
+    assert all("msan_interceptors" not in frame for frame in frames)
+    assert asan.top_frame(MSAN_USE_OF_UNINITIALIZED).startswith("stringNew ")
+
+
+def test_msan_excerpt_keeps_the_warning_and_summary():
+    from harness import asan
+    excerpt = asan.asan_excerpt(MSAN_USE_OF_UNINITIALIZED)
+    assert "WARNING: MemorySanitizer: use-of-uninitialized-value" in excerpt
+    assert "SUMMARY: MemorySanitizer: use-of-uninitialized-value" in excerpt
+    assert "stringNew" in excerpt

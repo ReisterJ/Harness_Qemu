@@ -985,8 +985,8 @@ def _replay_symcc_testcases(
         output = ((out or "") + "\n" + (err or ""))[-12_000:]
         sanitizer_event = bool(
             re.search(
-                r"AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|"
-                r"LeakSanitizer",
+                r"AddressSanitizer|UndefinedBehaviorSanitizer|MemorySanitizer|"
+                r"runtime error:|LeakSanitizer",
                 output,
                 re.IGNORECASE,
             )
@@ -1826,7 +1826,8 @@ def _prepare_prebuilt_symcc_protocol(
 
 def _protocol_sanitizer_event(output: str) -> bool:
     return bool(re.search(
-        r"AddressSanitizer|UndefinedBehaviorSanitizer|runtime error:|LeakSanitizer",
+        r"AddressSanitizer|UndefinedBehaviorSanitizer|MemorySanitizer|"
+        r"runtime error:|LeakSanitizer",
         output,
         re.IGNORECASE,
     ))
