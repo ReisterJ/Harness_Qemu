@@ -11,7 +11,7 @@ import re
 import shlex
 import xml.etree.ElementTree as ET
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 from xml.sax.saxutils import escape as xml_escape
@@ -1833,6 +1833,23 @@ def _protocol_sanitizer_event(output: str) -> bool:
     ))
 
 
+def _pin_msan_exit(target: TargetConfig, request: ExecutionRequest) -> ExecutionRequest:
+    """Pin MSan's exit code at report time.
+
+    ARVO MSan builds default to `halt_on_error=0`: after printing the report
+    the process frequently walks into an unrelated SIGSEGV, so the exit code
+    alone reads as a non-sanitizer crash — and if the report interleaving is
+    lost the crash is missed entirely. Forcing `halt_on_error=1` with a stable
+    `exit_code` makes every sanitizer event observable in the protocol result.
+    """
+    if target.detector != "msan" or "MSAN_OPTIONS" in request.env:
+        return request
+    return replace(
+        request,
+        env={**request.env, "MSAN_OPTIONS": "halt_on_error=1:exitcode=77"},
+    )
+
+
 def _run_protocol_binary(
     *, container: str, binary: str, request: ExecutionRequest, input_path: str,
     symcc_output: str | None = None,
@@ -1927,8 +1944,9 @@ def _execute_prebuilt_protocol_request(
     clean_binary = _symcc_hidden_path(target.binary_path, "clean")
     symcc_cfg = target.symcc_runtime or {}
     symcc_binary = _symcc_hidden_path(str(symcc_cfg["binary_path"]), "symcc")
+    pinned = _pin_msan_exit(target, request)
     clean = _run_protocol_binary(
-        container=container, binary=clean_binary, request=request,
+        container=container, binary=clean_binary, request=pinned,
         input_path=request.input_path,
     )
     coverage: dict[str, Any] | None = None
@@ -1960,7 +1978,7 @@ def _execute_prebuilt_protocol_request(
         symcc_request = ExecutionRequest(
             request.request_id, request.input_path,
             tuple(symcc_cfg.get("program_args") or request.program_args),
-            request.timeout_s, request.env,
+            request.timeout_s, pinned.env,
         )
         symcc = _run_protocol_binary(
             container=container, binary=symcc_binary, request=symcc_request,
@@ -1996,7 +2014,7 @@ def _execute_prebuilt_protocol_request(
                     request.input_path,
                     request.program_args,
                     min(request.timeout_s, 10),
-                    request.env,
+                    pinned.env,
                 )
                 replay = _run_protocol_binary(
                     container=container, binary=clean_binary, request=replay_request,
