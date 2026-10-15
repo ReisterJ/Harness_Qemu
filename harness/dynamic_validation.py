@@ -70,7 +70,6 @@ _DYNAMIC_STATUSES = {
     "false_positive",
     "iteration_exhausted",
 }
-_DEFAULT_MAX_ITERATIONS = 8
 _MAX_ITERATION_BYTES = 50_000
 _CRASH_RESULT_XML_PATH = "/work/validation/crash-result.xml"
 _CRASH_RESULT_TEMPLATE_PATH = "/work/validation/crash-result-template.xml"
@@ -78,20 +77,6 @@ _CRASH_RESULT_FIELDS = (
     "candidate_id", "poc_path", "reproduction_command", "poc_kind",
     "crash_type", "exit_code", "crash_output", "dup_check",
 )
-
-
-def _iteration_limit(max_iterations: int | None) -> int | None:
-    """Round budget for the documented iteration contract.
-
-    ``None`` or 0 means "no fixed round budget": the phase deadline is the
-    only bound.  Any positive value is honoured **as written**, because the
-    same number is quoted in the prompt, written into the in-container
-    contract and used to cap how many records are collected -- silently
-    shrinking it would make the flag lie about the budget the agent is given.
-    """
-    if not max_iterations:
-        return None
-    return max(1, int(max_iterations))
 
 
 async def run_dynamic_validation(
@@ -114,7 +99,6 @@ async def run_dynamic_validation(
     symbolic_execution: str | None = None,
     symbolic_execution_result_path: str | None = None,
     crash_result_path: str | None = None,
-    max_iterations: int | None = None,
     phase_timeout_s: float | None = None,
 ) -> tuple[DynamicValidationResult, AgentResult, dict[str, float]]:
     """Try to produce a crash or semantic-logic PoC for one static candidate."""
@@ -131,10 +115,6 @@ async def run_dynamic_validation(
             "SymCC was selected, but target config has no prebuilt "
             "symbolic_execution.symcc.binary_path"
         )
-    # ``None`` (or 0) means no fixed round budget: the phase deadline is the
-    # only bound.  An explicit positive value is the documented round budget,
-    # honoured as written (see ``_iteration_limit``).
-    iteration_limit = _iteration_limit(max_iterations)
     focus_functions = _candidate_focus_functions(candidate)
     instrumentation_prepared: InstrumentationReport | None = None
     instrumentation_result: InstrumentationReport | None = None
@@ -148,9 +128,7 @@ async def run_dynamic_validation(
         symbolic_result_path=symbolic_execution_result_path,
     ) as (session, symbolic_session):
         container = session.container
-        _prepare_iteration_workspace(
-            container, candidate, iteration_limit, target.detector
-        )
+        _prepare_iteration_workspace(container, candidate, target.detector)
         symbolic_context = (
             _prepare_prebuilt_symcc_protocol(container, target, phase_timeout_s)
             if symbolic_provider == "symcc"
@@ -199,7 +177,6 @@ async def run_dynamic_validation(
                 runtime_context=target.runtime_context(),
                 instrumentation_context=instrumentation_context,
                 symbolic_context=symbolic_context,
-                max_iterations=iteration_limit,
                 phase_timeout_s=phase_timeout_s,
                 goal_tracking=codex_backend,
                 budget_commitment=codex_backend and codex_budget_commitment(),
@@ -236,7 +213,6 @@ async def run_dynamic_validation(
                 runtime_context=target.runtime_context(),
                 instrumentation_context=instrumentation_context,
                 symbolic_context=symbolic_context,
-                max_iterations=iteration_limit,
                 phase_timeout_s=phase_timeout_s,
                 goal_tracking=codex_backend,
                 budget_commitment=codex_backend and codex_budget_commitment(),
@@ -268,7 +244,7 @@ async def run_dynamic_validation(
             )
 
         iterations, iteration_errors = _collect_iteration_records(
-            container, candidate.candidate_id, iteration_limit
+            container, candidate.candidate_id
         )
         _persist_iteration_records(
             iterations, iteration_errors, instrumentation_result_path
@@ -736,7 +712,6 @@ async def _run_harness_managed_symcc(
                 runtime_context=runtime_context,
                 instrumentation_context=instrumentation_context,
                 symbolic_feedback=feedback,
-                max_iterations=iteration_limit,
             )
             try:
                 handoff_result = await asyncio.wait_for(
@@ -2452,7 +2427,7 @@ def _persist_instrumentation(
 
 
 def _prepare_iteration_workspace(
-    container: str, candidate: StaticFinding, max_iterations: int | None, detector: str
+    container: str, candidate: StaticFinding, detector: str
 ) -> None:
     """Create the provider-neutral iteration contract inside the agent image."""
     try:
@@ -2466,8 +2441,7 @@ def _prepare_iteration_workspace(
         contract = {
             "schema_version": 1,
             "candidate_id": candidate.candidate_id,
-            "max_iterations": max_iterations,
-            "round_budget": "unlimited" if max_iterations is None else "bounded",
+            "round_budget": "unlimited",
             "record_dir": "/work/validation/iterations",
             "observation_fields": [
                 "site_reached",
@@ -2558,7 +2532,7 @@ def _prepare_iteration_workspace(
 
 
 def _collect_iteration_records(
-    container: str, candidate_id: str, max_iterations: int | None
+    container: str, candidate_id: str
 ) -> tuple[list[dict], list[str]]:
     """Read bounded round records before the runtime container is removed."""
     try:
@@ -2576,7 +2550,7 @@ def _collect_iteration_records(
     errors: list[str] = []
     records: list[dict] = []
     paths = [line.strip() for line in listing.splitlines() if line.strip()]
-    selected = paths if max_iterations is None else paths[:max_iterations]
+    selected = paths
     for path in selected:
         if not re.match(r"^/work/validation/iterations/round-[0-9]{3}\.json$", path):
             errors.append(f"ignored unsafe iteration path: {path[:200]}")
@@ -2605,8 +2579,6 @@ def _collect_iteration_records(
             continue
         value["schema_version"] = 1
         records.append(_bound_iteration(value))
-    if max_iterations is not None and len(paths) > max_iterations:
-        errors.append(f"iteration records truncated at {max_iterations}")
     records.sort(key=lambda item: (int(item.get("round_id", 0)), str(item)))
     return records, errors
 

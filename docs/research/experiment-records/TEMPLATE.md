@@ -9,7 +9,6 @@ target:
 candidate_id:
 model:
 phase_timeout:
-max_iterations:
 supervisor:
 symbolic_execution:
 instrumentation:

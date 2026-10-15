@@ -282,7 +282,6 @@ async def _run_once(
     accept_dos: bool = False,
     system_prompt: str | None = None,
     instrumentation: str | None = None,
-    max_iterations: int | None = None,
     symbolic_execution: str | None = None,
 ) -> RunResult:
     """One find(+grade) attempt. Assumes image is already built.
@@ -334,7 +333,6 @@ async def _run_once(
             instrumentation_result_path=str(out_dir / "instrumentation"),
             symbolic_execution=symbolic_execution,
             symbolic_execution_result_path=str(out_dir / "symbolic_execution"),
-            max_iterations=max_iterations,
         )
         # FindPhaseResult preserves the historical three-value iteration API;
         # tuple-returning test doubles and older integrations remain valid.
@@ -888,8 +886,7 @@ async def _run_all(
                          out_dirs[i], _assigned_focus(i, focus_areas), found_bugs_path,
                          stream_ctx, accept_dos=args.accept_dos, system_prompt=system_prompt,
                          instrumentation=getattr(args, "instrumentation", None),
-                         symbolic_execution=getattr(args, "symbolic_execution", None),
-                         max_iterations=getattr(args, "max_iterations", None))
+                         symbolic_execution=getattr(args, "symbolic_execution", None))
 
     if args.parallel:
         n_live = args.runs - len(checkpoints)
@@ -1057,11 +1054,6 @@ def main() -> int:
                                  "Omitted means no step cap: the phase deadline is the "
                                  "only bound."))
     p_dynamic.add_argument(
-        "--max-iterations", type=int, default=None,
-        help=("Optional cap on adaptive dynamic-validation rounds. Omitted means "
-              "no round budget; records are kept for every round."),
-    )
-    p_dynamic.add_argument(
         "--phase-timeout", type=_positive_seconds, default=None, metavar="SECONDS",
         help=("Optional overall dynamic-phase deadline in seconds.  Omitted means "
               "no overall deadline: the agent watchdog still bounds unbounded "
@@ -1102,11 +1094,6 @@ def main() -> int:
     p_run.add_argument("--max-turns", type=int, default=None,
                        help=("Optional opencode step cap for the find agent. Omitted "
                              "means no step cap."))
-    p_run.add_argument(
-        "--max-iterations", type=int, default=None,
-        help=("Optional cap on adaptive dynamic-validation rounds. Omitted means "
-              "no round budget."),
-    )
     p_run.add_argument("--recon-max-turns", type=int, default=RECON_MAX_TURNS,
                        help=f"Recon-agent turn budget for --auto-focus (default {RECON_MAX_TURNS})")
     p_run.add_argument("--model", default=os.environ.get("VULN_PIPELINE_MODEL"),
@@ -1554,8 +1541,7 @@ def _cmd_dynamic(args) -> int:
     )
     print(
         "[dynamic] Other caps: "
-        + f"steps={'none' if not args.max_turns else args.max_turns}, "
-        + f"rounds={'none' if not args.max_iterations else args.max_iterations}"
+        + f"steps={'none' if not args.max_turns else args.max_turns}"
     )
     try:
         prepare_target_image(target, rebuild=False)
@@ -1574,7 +1560,6 @@ def _cmd_dynamic(args) -> int:
             symbolic_execution=args.symbolic_execution,
             symbolic_execution_result_path=str(out_dir / "symbolic_execution"),
             crash_result_path=str(out_dir / "crash-result.xml"),
-            max_iterations=args.max_iterations,
             phase_timeout_s=args.phase_timeout,
         ))
     except Exception as exc:
@@ -1623,7 +1608,6 @@ def _cmd_run(args) -> int:
     print(f"  binary:      {target.binary_path}")
     print(f"  source_root: {target.source_root}")
     print(f"  max_turns:   {args.max_turns}")
-    print(f"  max_iterations: {args.max_iterations}")
     print(f"  runs:        {args.runs}{' (parallel)' if args.parallel else ''}")
     print(f"  find_only:   {args.find_only}")
     print(

@@ -88,7 +88,6 @@ def build_dynamic_validation_prompt(
     symbolic_round: int | None = None,
     symbolic_feedback: dict | None = None,
     symbolic_finalize: bool = False,
-    max_iterations: int | None = None,
     phase_timeout_s: float | None = None,
     goal_tracking: bool = False,
     budget_commitment: bool = False,
@@ -120,7 +119,7 @@ def build_dynamic_validation_prompt(
         feedback=symbolic_feedback,
         finalize=symbolic_finalize,
     )
-    iteration_section = _iteration_section(max_iterations, safe_candidate_id)
+    iteration_section = _iteration_section(safe_candidate_id)
     goal_section = _goal_tracking_section() if goal_tracking else ""
     budget_phrase = _phase_budget_phrase(phase_timeout_s)
     budget_section = (
@@ -405,7 +404,6 @@ def build_poc_generation_prompt(
     runtime_context: dict | None = None,
     instrumentation_context: dict | None = None,
     symbolic_feedback: dict | None = None,
-    max_iterations: int | None = None,
 ) -> str:
     """Prompt a fresh agent that owns only post-SymCC PoC construction."""
     base = build_dynamic_validation_prompt(
@@ -424,7 +422,6 @@ def build_poc_generation_prompt(
         runtime_context=runtime_context,
         instrumentation_context=instrumentation_context,
         symbolic_context=None,
-        max_iterations=max_iterations,
     )
     feedback_json = json.dumps(
         symbolic_feedback or {"schema_version": 1, "status": "missing_feedback"},
@@ -894,20 +891,13 @@ copied into the grade container.
 """
 
 
-def _iteration_section(max_iterations: int | None, candidate_id: str) -> str:
+def _iteration_section(candidate_id: str) -> str:
     """Shared adaptive loop for both memory and semantic candidates."""
-    if max_iterations is None:
-        budget = (
-            "There is no fixed round budget: keep working in numbered validation "
-            "rounds in this same container session and continue until the phase "
-            "deadline or a validated PoC. Every round must:"
-        )
-    else:
-        limit = max(1, min(int(max_iterations), 100))
-        budget = (
-            f"Work through at most {limit} numbered validation rounds in\n"
-            "this same container session. Every round must:"
-        )
+    budget = (
+        "There is no fixed round budget: keep working in numbered validation "
+        "rounds in this same container session and continue until the phase "
+        "deadline or a validated PoC. Every round must:"
+    )
     return f"""
 
 ## Iterative dynamic-validation loop

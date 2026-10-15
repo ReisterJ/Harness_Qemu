@@ -70,7 +70,6 @@ async def run_find(
     instrumentation_result_path: str | None = None,
     symbolic_execution: str | None = None,
     symbolic_execution_result_path: str | None = None,
-    max_iterations: int | None = None,
 ) -> FindPhaseResult:
     """Run static analysis followed by dynamic validation.
 
@@ -170,7 +169,6 @@ async def run_find(
             str(Path(dynamic_result_path).with_name("crash-result.xml"))
             if dynamic_result_path else None
         ),
-        max_iterations=max_iterations,
     )
     timings.update(dynamic_timings)
     timings["find"] = timings.get("static_analysis", 0.0) + timings.get(

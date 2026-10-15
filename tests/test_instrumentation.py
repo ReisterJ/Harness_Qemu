@@ -310,7 +310,6 @@ def test_dynamic_validation_collects_bounded_iteration_records(tmp_path, monkeyp
             max_turns=2,
             instrumentation="off",
             instrumentation_result_path=str(tmp_path / "instrumentation"),
-            max_iterations=4,
         )
     )
 

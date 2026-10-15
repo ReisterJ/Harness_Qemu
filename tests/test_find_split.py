@@ -166,9 +166,8 @@ def test_dynamic_prompt_requires_adaptive_round_records():
         commit="abc",
         source_root="/src",
         binary_path="/bin/target",
-        max_iterations=4,
     )
-    assert "at most 4 numbered validation rounds" in prompt
+    assert "no fixed round budget" in prompt
     assert "/work/validation/iterations/round-NNN.json" in prompt
     assert "sanitizer event from a different function is a wrong path" in prompt
 
@@ -541,7 +540,6 @@ def test_dynamic_prompt_without_round_budget_states_no_fixed_budget():
         commit="abc",
         source_root="/src",
         binary_path="/bin/target",
-        max_iterations=None,
     )
     assert "no fixed round budget" in prompt
     assert "at most" not in prompt.split("## Iterative dynamic-validation loop")[1].split("1. ")[0]
