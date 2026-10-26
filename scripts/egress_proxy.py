@@ -21,7 +21,13 @@ import socket
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# Optional chained proxy for hosts whose only route out is a local proxy
+# (for example a loopback-bound corporate proxy). The allowlist is still
+# applied by the caller, so chaining does not widen what an agent can reach.
+UPSTREAM_PROXY = (os.environ.get("VP_UPSTREAM_PROXY") or "").strip()
 
 ALLOW = {
     h.strip().lower()
@@ -61,6 +67,36 @@ def _allowed(target: str, allow: set[str] = ALLOW) -> bool:
     return any(t == e or (e.startswith("*.") and t.endswith(e[1:])) for e in allow)
 
 
+def _open_upstream(host: str, port: int, timeout: float = 10) -> socket.socket:
+    """Connect to the CONNECT target, optionally through VP_UPSTREAM_PROXY."""
+    if not UPSTREAM_PROXY:
+        return socket.create_connection((host, port), timeout=timeout)
+    parts = urllib.parse.urlsplit(UPSTREAM_PROXY)
+    if not parts.hostname:
+        raise OSError(f"invalid VP_UPSTREAM_PROXY: {UPSTREAM_PROXY!r}")
+    sock = socket.create_connection(
+        (parts.hostname, parts.port or 3128), timeout=timeout
+    )
+    authority = f"{host}:{port}"
+    sock.sendall(
+        f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n".encode("ascii")
+    )
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = sock.recv(4096)
+        if not chunk:
+            sock.close()
+            raise OSError("chained proxy closed before CONNECT reply")
+        buf += chunk
+        if len(buf) > 65536:
+            sock.close()
+            raise OSError("chained proxy reply too large")
+    status = buf.split(b"\r\n", 1)[0]
+    if b" 200 " not in status:
+        sock.close()
+        raise OSError(f"chained proxy refused: {status.decode('latin-1')}")
+    return sock
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -72,7 +108,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         host, _, port = target.rpartition(":")
         try:
-            upstream = socket.create_connection((host, int(port)), timeout=10)
+            upstream = _open_upstream(host, int(port), timeout=10)
         except OSError as e:
             self.send_error(502, f"upstream connect failed: {e}")
             return
