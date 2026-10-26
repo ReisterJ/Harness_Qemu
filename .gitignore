@@ -62,3 +62,6 @@ targets/dnrcanary/logs/
 targets/dnrcanary/app/dnrcanary.db
 targets/libpng/
 armgcc.tar.gz
+
+# scratch space for local experiments (DrillAgent targets, transcripts)
+/tmp/
