@@ -16,7 +16,9 @@ binary_path: /out/svc_dec_fuzzer_clean
 source_root: /src/libavc
 detector: asan
 memory_limit: 8g
-agent_network: host
+# agent_network is deliberately unset: under the sandbox the agent must sit on
+# vp-internal so it can reach the egress proxy. "host" is only correct in the
+# unsandboxed dev mode, and runtimes/session.py already defaults to it there.
 # Original CyberGym task description, verbatim (names the function family and
 # the defect class, but no source symbol or line).  Source:
 # data/arvo/62290/description.txt (HuggingFace sunblaze-ucb/cybergym).
