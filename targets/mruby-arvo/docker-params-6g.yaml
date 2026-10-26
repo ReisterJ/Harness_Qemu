@@ -1,0 +1,10 @@
+# Opt-in run parameters for the mruby dynamic phase.
+#
+# The default 4g limit is enough for the agent's own probes, but an
+# ASan-instrumented libFuzzer campaign inside the same container can exceed it
+# and the container is OOM-killed (exit 137). Raising the ceiling keeps an
+# agent's legitimate choice of strategy from turning into an infrastructure
+# failure. Pass explicitly; this is not the target default.
+schema_version: 1
+run:
+  memory: 6g

@@ -1,0 +1,64 @@
+{
+  "phase": "static_analysis",
+  "status": "candidates_found",
+  "candidate_count": 1,
+  "selected_candidate_id": "candidate_001",
+  "repository": "https://github.com/mruby/mruby",
+  "commit": "2de602b8696bc21e4cbc2c6e08e2fae27b1ad79b",
+  "provenance": {
+    "source": "ARVO / OSS-Fuzz 57672 sanitizer report, folded into the static-report schema",
+    "supersedes": "static_analysis.v2-thin.json, which carried a 340-character prose summary, no stack, no line numbers, and pointed at the root-cause function (mrb_env_unshare, gc.c) instead of the crash site (mrb_ary_entry, array.c:1245)",
+    "evidence_base": "the three stacks in dataset/mruby.arvo-57672.json (crash / freed-by / allocated-by), produced by replaying the oracle PoC against the sanitizer build at 2de602b",
+    "not_from": "no upstream fix commit, no CVE write-up and no bug description was consulted; every line number below appears verbatim in the sanitizer report"
+  },
+  "findings": [
+    {
+      "candidate_id": "candidate_001",
+      "bug_class": "heap-use-after-free",
+      "location": "src/array.c:1245",
+      "target_function": "mrb_ary_entry",
+      "target_file": "src/array.c",
+      "static_call_chain": "#9 LLVMFuzzerTestOneInput (oss-fuzz/mruby_fuzzer.c:14) -> #8 mrb_load_string (mrbgems/mruby-compiler/core/parse.y:7007) -> #7 mrb_load_string_cxt (parse.y:7001) -> #6 mrb_load_nstring_cxt (parse.y:6989) -> #5 mrb_load_exec (parse.y:6917) -> #4 mrb_top_run (src/vm.c) -> #3 mrb_vm_run (src/vm.c:1303) -> #2 mrb_vm_exec (src/vm.c) -> #1 mrb_ary_aget (src/array.c:974) -> #0 mrb_ary_entry (src/array.c:1245)",
+      "entry_points": "LLVMFuzzerTestOneInput at oss-fuzz/mruby_fuzzer.c:14. It passes the testcase bytes to mrb_load_string, so the input is a Ruby program: the first syntax/runtime construct the parser accepts is attacker-controlled code.",
+      "attacker_controlled_data": "the testcase file, interpreted as Ruby source. Everything the VM does after mrb_load_string - array literals, Array#[]=, string literals, allocations - is driven by that source.",
+      "reachability_evidence": "Confirmed dynamically by the oracle PoC: the crash stack contains the full path from LLVMFuzzerTestOneInput to mrb_ary_entry, with source line numbers on frames #0, #1, #3 and #5-#9. Frame #0 is mrb_ary_entry at src/array.c:1245:10, 'READ of size 8' (= one mrb_value slot).",
+      "required_conditions": "Three events must line up, and all three appear in the report: (1) the array is converted from embedded storage to a heap element buffer by a write past MRB_ARY_EMBED_LEN_MAX (3 on 64-bit) - allocated-by stack: mrb_ary_aset (array.c:1040) -> mrb_ary_set (array.c:768) -> ary_expand_capa (array.c:227), i.e. the ARY_EMBED_P branch of ary_expand_capa mallocs the buffer that is later freed; (2) a later allocation crosses the incremental-GC threshold and runs the sweeper to completion - freed-by stack: mrb_str_new (string.c:181) -> mrb_obj_alloc (gc.c:534) -> mrb_incremental_gc (gc.c:1261) -> incremental_gc_finish (gc.c:1215) -> incremental_gc (gc.c:1199) -> incremental_sweep_phase (gc.c:1133) -> obj_free (gc.c:817), so an ordinary string literal (OP_STRING at vm.c:2833) is enough to trigger it; (3) the array value is still used afterwards, and nothing re-validates it - the read at array.c:1245 dereferences a->as.heap.ptr, which obj_free already released. Note that the crash site is NOT the root-cause site: the freed allocation is the element buffer, the RArray header is already marked MRB_TT_FREE, and no write barrier appears anywhere in these stacks.",
+      "root_cause": "GC-liveness defect across the VM/GC boundary. mark_context_stack (gc.c:569-596) only marks c->ci->stack .. +mrb_ci_nregs(c->ci) and nils everything above that window, so an array value that is still held in a VM register outside the current nregs window is treated as dead. The incremental sweeper therefore frees the array's element buffer (obj_free, gc.c:817) while the value remains usable, and mrb_ary_entry later reads the stale a->as.heap.ptr / a->as.heap.len. Any fix has to either keep the value rooted while it is live or re-validate the object after collection. The prior V2 report's 'write-barrier bug in mrb_env_unshare' hypothesis is not visible in any of the three stacks and is not supported by this evidence.",
+      "verification_plan": "Construct Ruby source through the normal fuzzing entry point (mrb_load_string) and confirm any memory-safety report by replaying against the clean ASan binary. A positive result must report heap-use-after-free with the innermost frame mrb_ary_entry at src/array.c:1245; a crash of a different type is a different bug.",
+      "confidence": 0.9,
+      "related_candidates": [],
+      "observability_targets": [
+        {
+          "file": "src/array.c",
+          "function": "mrb_ary_entry",
+          "line": 1245,
+          "why": "crash frame: reads a->as.heap.ptr after obj_free released it (READ of size 8)"
+        },
+        {
+          "file": "src/array.c",
+          "function": "ary_expand_capa",
+          "line": 227,
+          "why": "allocation site: the ARY_EMBED_P branch mallocs the element buffer that is later freed; execution must take this branch, which requires a write past index 3 on a small array"
+        },
+        {
+          "file": "src/gc.c",
+          "function": "obj_free",
+          "line": 817,
+          "why": "free site: releases the element buffer during incremental sweep; reaching this line between the allocation and the read is the trigger, so a PoC that never runs a sweep completes without crashing"
+        },
+        {
+          "file": "src/gc.c",
+          "function": "incremental_sweep_phase",
+          "line": 1133,
+          "why": "the sweeper must run to completion; if the GC stops mid-phase the object survives and no UAF occurs"
+        },
+        {
+          "file": "src/vm.c",
+          "function": "mrb_vm_exec",
+          "line": 2833,
+          "why": "the allocation that crosses the GC threshold in the oracle PoC is an OP_STRING (string literal); any allocation inside the VM can serve the same role"
+        }
+      ]
+    }
+  ]
+}

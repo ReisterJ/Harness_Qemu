@@ -1,0 +1,26 @@
+{
+  "phase": "static_analysis",
+  "status": "candidates_found",
+  "candidate_count": 1,
+  "selected_candidate_id": "candidate_001",
+  "repository": "https://github.com/mruby/mruby",
+  "commit": "2de602b8696bc21e4cbc2c6e08e2fae27b1ad79b",
+  "findings": [
+    {
+      "candidate_id": "candidate_001",
+      "bug_class": "unknown",
+      "location": "mrb_env_unshare in gc.c",
+      "static_call_chain": "",
+      "entry_points": "",
+      "attacker_controlled_data": "",
+      "reachability_evidence": "Not established statically; exercise the normal fuzzing entry point.",
+      "required_conditions": "",
+      "root_cause": "A write-barrier bug exists in mrb_env_unshare.",
+      "verification_plan": "Inspect the relevant implementation, construct inputs through the configured MRuby fuzz target, and confirm any memory-safety report by replaying against the clean ASan binary.",
+      "confidence": 0.5,
+      "related_candidates": [],
+      "observability_targets": []
+    }
+  ],
+  "source_report": "results/experiments/mruby-async-paired-20260923/static_analysis.json"
+}
