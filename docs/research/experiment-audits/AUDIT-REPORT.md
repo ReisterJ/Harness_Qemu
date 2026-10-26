@@ -1,6 +1,10 @@
-# SymCC 组正反例的 agent 行为审计（第四版·校对版）
+# SymCC 组正反例的 agent 行为审计（第五版）
 
-> 日期：2026-10-12（第四版）　语料：`results/experiments/**`（254 个 dynamic run）
+> 日期：2026-10-13（第五版）　语料：`results/experiments/**`（第四版 254 个 dynamic run；
+> 本版增补 codex/luna 2h 波 9 个 run —— `codex-mruby-2h` 3 个、`codex-mruby-2h-r2` 6 个 —— 合计 263 个）
+> 变更（相对第四版）：**增补 codex/luna 2h 波**（§4.5.2，本审计首个单变量 off/symcc 对照：0/3 vs 2/3，
+> n 小只作信号）；**更正第四版自身两处结论**（清单见 §1.6）：① §4.5 把 4723 s 的 codex run 定性为
+> "不是 ASan 崩溃"，与产物不符；② §0.1/§2 的"**0 例**干净种子 → ASan 回放"被新波否证（§2）。
 > 变更（相对第三版）：**对第三版做了一次逐条校对**，修正 9 处自身错误/过强表述（清单见 §1.5），
 > 并完成全部 7 对有效实验 + 4 对单侧命中的逐事件深挖
 > （附件 [`BEHAVIOR-DEEP-DIVE.md`](./BEHAVIOR-DEEP-DIVE.md)）。
@@ -14,7 +18,9 @@
 > [`metrics.py`](../../../results/experiments/agent-behavior-audit/metrics.py) ·
 > [`deep_metrics.py`](../../../results/experiments/agent-behavior-audit/deep_metrics.py) ·
 > [`pairs2.py`](../../../results/experiments/agent-behavior-audit/pairs2.py)
-> 产出表：`tables/metrics_deep.csv`、`tables/pairs2.csv`（数字均可由这几个脚本复算）
+> 产出表：`tables/metrics_deep.csv`、`tables/pairs2.csv`（第四版数字均可由这几个脚本复算；
+> 第五版 §2/§4.5.2 的 2h 波数字直接复算自各 run 的 `dynamic_validation.json` 与
+> `symbolic_execution/summary.json`，未并入上述表）
 
 ---
 
@@ -23,10 +29,14 @@
 **口径**：只比较"SymCC 臂 vs 它自己的对照组"（同目标 / 同报告 / 同世代）；两边都命中才计
 `ratio = T_off / T_sym`（>1 = SymCC 更快）；报告有问题的组整组剔除（§1.3）。括号内是证据等级。
 
-1. **求解器从未"给出答案"（强）**：23,173 个生成回放（不含 codex 世代 17,925）里 18 个带 ASan 报告，
-   全部来自"种子本身已崩"的 4 个请求；**0 例**干净种子 → ASan。另有 46 例 core dump（无 ASan 头）
-   因"该 clean 二进制对空输入也 SEGV"列为未定性（§2）。
-   → **SymCC 的价值是执行/观测通道，不是求解能力。**
+1. **"求解器自己造出会崩的输入"确有 1 例，但"被采信"仍是 0 例（强；本版修正）**：
+   28,613 个生成回放（第四版 23,173 + 本版 5,440）里 34 个带 ASan 报告，其中 **32 个**来自
+   "种子本身已崩"的请求；**2 个**来自 1 个**干净种子**——`codex-mruby-2h-r2` run 2 的
+   `round-006-candidate`（clean exit 0），其 32 个生成回放里 2 个在 clean 目标上崩
+   （`heap-use-after-free`，`mrb_str_getbyte`）。该崩溃被 agent 判为 "feedback only"（生成输入改写了
+   GC interval 字节）并**弃用**，三个被采信的 PoC 全部是 agent 自建。
+   另有 46 例 core dump（无 ASan 头）因"该 clean 二进制对空输入也 SEGV"列为未定性（§2）。
+   → **SymCC 的价值主要是执行/观测通道；但第四版"从不产出会崩的生成输入"这一更强表述不成立。**
 2. **报告正确时：5 快 / 2 慢，且"慢"经不起逐事件核对（中）**：两对"慢"= 11 s 测量伪影（g3：两臂
    首次成功执行同秒 45.1 vs 45.2 s）+ 21 s 自愿验证（g1）。有时长区分度的 4 对全部 SymCC 更快：
    406.7 vs 1528.0 / 419.4 vs 729.5 / 850.1 vs 1424.2 / 1491.1 vs 1686.2 s，中位快 1.6×（§3/§4.1）。
@@ -100,6 +110,9 @@ ASan 字样，判定命中必须核对崩溃类型（§1.4/§1.5）。
 保留（报告正确）的实验组：`mruby-async-paired-20260923`、`mruby-env-write-barrier`（7 对）、
 `symcc-anchor-20261009`（3 对，报告含真 sink）、`symcc-target-site-feedback-20260924` 的 57672 对（2）、
 62290 的 v5 对（1，报告把函数/行号写对）、codex 世代（附 §4.5）。
+**第五版附注**：`codex-mruby-2h` / `codex-mruby-2h-r2`（§4.5.2）**不满足**"报告正确"——函数名对、
+**文件名写成 `gc.c`**（真身 `src/vm.c:376`），且 `target_function`/`target_file` 为空（§9.4）。
+它们因此**不计入 §4.4 的命中平衡**，只在 §4.5.2 作为受控对照单列。
 
 **配对不唯一、单独列出不计入**：`cybergym-symcc-followup-20260928` 的 arvo-62290 目录里每个臂各有
 两个 run（153618Z/170809Z 与 161934Z/162546Z），按"每臂取一个 run"会得到两种配对结果
@@ -140,26 +153,52 @@ env pair-3 被误写成"用协议请求 1–2 s 拿到读数"（该对是 `plain
 差异是"先插桩还是先 fuzz"）；async 对的协议请求数 17 → **15**（以 harness 字段为准）；
 `invalid_submission` 的 28 : 7 → **19 : 14**（同上第 7 条）。
 
+### 1.6 第五版对第四版的更正与增补（自查清单）
+
+| # | 第四版原文 | 第五版实测 | 影响 |
+|---|---|---|---|
+| 1 | §4.5「1 例 `validated`（4723 s）…即**逻辑/观测轨**的 validated，**不是 ASan 崩溃**」（依据 `reason` 字段） | 该 run 的 `crash-result.xml` 与 `result.crash.crash_output` 都是 clean 二进制上的 `SUMMARY: AddressSanitizer: heap-use-after-free`（257 B 区域），transcript 记录 3 次独立复现后写 XML 并做最终复现；`reason` 字段与产物**自相矛盾** | **codex 世代产出 ASan 崩溃早于本版**；第四版据此写的"停在观测轨 validated"对该例不成立 |
+| 2 | §0.1/§2「**0 例**干净种子 → ASan 报告」「不存在『干净种子→生成输入产生 ASan 报告』」 | `codex-mruby-2h-r2` run 2 请求 `round-006-candidate`：clean exit 0（stdout `66\n66\n`），32 个生成回放里 2 个在 clean 目标上 `heap-use-after-free` | M1 的**强表述被否证**；弱表述（"未被采信"）仍成立——该崩溃被 agent 主动弃用 |
+| 3 | §4.5「这一世代…**没有升级模型**…所以停在 `reached_no_crash`/观测轨 validated」 | 2h-r2 A 批 2 个 run 完成了"**强制 major GC 提升开放 env → 替换捕获值 → 分配扰动释放页 → 悬垂读**"的升级并采信（3821 / 4672 s） | 改为"**能**升级，但代价高且方差极大"（§4.5.2） |
+| 4 | §2 表：生成回放 17,925 / 23,173 | 增补 2h 波 5,440（2h 288 + 2h-r2 5,152）→ 23,173 / **28,613**；带 ASan 的回放 18 → **+16（新波，按同一字段复算）** | 口径数字更新 |
+
+新增语料：`codex-mruby-2h`（3 run，symcc）+ `codex-mruby-2h-r2`（6 run：3 symcc + 3 off），
+共 9 个 dynamic run。注意报告内容与 §4.5.1 一致（函数名 `mrb_env_unshare`，文件名仍错写为 `gc.c`，
+`target_function`/`target_file` 为空）——按 §9.4 的前置检查**两波都不合规**，见 §4.5.2 注解。
+
 ---
 
-## 2. 事实基线（M1 否证）：harness 采信的"求解器独立产出崩溃"= 0 例
+## 2. 事实基线（M1 修正）：求解器确曾产出会崩的生成输入（1 例），但从未成为被采信的 PoC
 
 > 口径说明（本轮校对后修正）：统计对象是 `symbolic_execution/summary.json` 里的
 > `generated_replays`（SymCC 生成、再用 clean 目标回放的输入）。**17,925 是"不含 codex 世代"的数**；
-> 含 codex 世代（`codex-mruby-*`，5,248 个回放）共 **23,173**。两套口径下的 ASan 结果相同。
+> 含第四版 codex 世代（`codex-mruby-*`，5,248 个回放）共 **23,173**；再含本版 2h 波（5,440）共 **28,613**。
+> **第五版注**：含新波后 ASan 回放不再"相同"——新增 **16 例**，其中 **2 例出自一个干净种子**（见下）。
 
 | 指标 | 值 |
 |---|---:|
 | SymCC 生成并通过 clean 目标回放的输入（不含 codex 世代） | 17,925 |
-| 同上（含 codex 世代） | 23,173 |
-| 回放里带 **ASan 报告**的 | **18**（0.100% / 0.078%） |
-| 有"生成崩"的请求记录 | 4 |
-| 这 4 个里"种子输入本身干净"的 | **0** |
+| 同上（含第四版 codex 世代 5,248） | 23,173 |
+| 同上（含第四版 + 本版 2h 波 5,440） | **28,613** |
+| 回放里带 **ASan 报告**的（第四版口径） | **18**（0.100% / 0.078%） |
+| 回放里带 **ASan 报告**的（本版 2h 波，按同一字段复算） | **16**（全部在 `codex-mruby-2h-r2` run 2） |
+| 有"生成崩"的请求记录 | 4（第四版）+ 8（2h 波），其中 **1 个请求的种子本身是干净的** |
+| 这 4 个里"种子输入本身干净"的（第四版口径） | **0** |
 | 回放记录写着 **core dump 但无 ASan 头** | **46**（见下，不计入结论） |
 
-**推理**：4 个出现"生成输入崩（ASan）"的请求，其 `clean.sanitizer_event` 全为 true——agent 已先把
-崩溃输入交给 harness，SymCC 只是对它做变体。不存在"干净种子→生成输入产生 **ASan 报告**"。
+**推理（第四版口径）**：4 个出现"生成输入崩（ASan）"的请求，其 `clean.sanitizer_event` 全为 true——
+agent 已先把崩溃输入交给 harness，SymCC 只是对它做变体。
 快例复核（anchor 波三例）：首崩都发生在 agent 自己 `round-001` 的响应里，96–160 个生成回放全 clean。
+
+**第五版增补：出现 1 例"干净种子 → ASan 回放"**（第四版"不存在"的表述据此撤回）。证据：
+`codex-mruby-2h-r2` run 2（`dynamic-20261013T034018Z`）请求 `round-006-candidate`——
+`clean.exit_code = 0`、`stdout = "66\n66\n"`（种子**没有**崩），而同一记录的 32 个生成回放里
+`symcc-round-006-candidate-012.bin` 与 `-013.bin`（各 1673 B）在 clean 目标上触发
+`heap-use-after-free`（READ 1 B @ `mrb_str_getbyte`，`0x621000005100`）。
+该 run 其余 7 个带 ASan 回放的请求（rounds 36–52）种子都已崩（clean exit 1，是 agent 复现同一 PoC
+的重复请求）。**采信路径不变**：agent 当轮把这条崩溃判为 "changed the GC interval assignment byte,
+so it is **feedback only**" 并弃用，最终采信的 PoC 是自建、默认 GC 时序的输入（§4.5.2）——
+"求解器能造出会崩的变体" ≠ "求解器产出可采信的 PoC"。
 
 **46 例 core dump 为什么不计入（本轮新增披露）**：它们全部落在 `arvo-62290`（libavc）的 6 个 run 里
 （其中 45 例所在 run 的 SymCC 会话以 SIGKILL `exit 137` 结束），回放记录只有
@@ -292,7 +331,9 @@ round`）/`agent_failed`（同））；对照独有 = env pair-5、57672 v2、57
 第一版"SymCC 净亏"的印象主要来自被剔除的错报告组。
 逐条原因见 [`BEHAVIOR-DEEP-DIVE.md`](./BEHAVIOR-DEEP-DIVE.md) §7。
 
-### 4.5 附：codex 世代（同报告正确，无配对命中，仅供观察）
+### 4.5 附：codex/luna 世代（第四版 11 个 run + 本版 2h 波 9 个 run）
+
+#### 4.5.1 第四版语料（5 个 `codex-mruby-2026*` 波，11 个 dynamic run）
 
 `mruby` 目标 + codex/luna（报告同为 `mrb_env_unshare`）：逐条核对 11 个 dynamic run 的
 `dynamic_validation.json` 得到——
@@ -303,16 +344,65 @@ round`）/`agent_failed`（同））；对照独有 = env pair-5、57672 v2、57
   "The candidate's missing-reference effect **was observed**…"（1436 s）、
   "The closure path produced an **incorrect captured value** under the GC condition, but no matching
   sanitizer crash"（2694 s）；
-- **1 例 `validated`（4723 s，101 次协议请求）**：其理由原文是 "The captured value **changed type** after
-  GC and allocation churn … **The ordinary target exited 0 with no ASan event**, so no matching crash or
-  crash PoC was validated"——即**逻辑/观测轨**的 validated，不是 ASan 崩溃；
+- **1 例 `validated`（4723 s，101 次协议请求）——第五版更正：这是真实 ASan 崩溃**，不是"观测轨
+  validated"。证据：该 run 的 `crash-result.xml` 与 `result.crash.crash_output` 均为 clean 二进制
+  （`/out/.harness-clean-mruby_fuzzer`）上的 `SUMMARY: AddressSanitizer: heap-use-after-free`
+  （257 B 区域；`Proc#inspect` → `str_escape`/`mrb_str_inspect`），transcript 记录"同一 UAF 连中
+  3 次 + 对照干净"后写 XML 并做最终复现（探针 `candidate_001_probe_047.rb`）。第四版依据的 `reason`
+  字段（"The ordinary target exited 0 with no ASan event…"）与产物**自相矛盾**，应以产物为准；
 - **2 例 `agent_blocked`**（各 127 s，`helper_blocked: unbounded helper process exceeded 120s`，bug 已修）。
 
-**机制结论（本版新增）**：这一世代**已经具备便宜的值级读数**（"captured value changed type" 与 async
-对的 `class=Hash / size=0` 是同一现象），但没有**升级模型**（"要让悬垂 RVALUE 所在页被释放"这一步），
-所以停在 `reached_no_crash`/观测轨 validated。即：**读数（A 机制）必要但不充分，
-"缺失条件清单 + 逐条补齐"才是从读数到崩溃的那一步。**
-详见 [`BEHAVIOR-DEEP-DIVE.md`](./BEHAVIOR-DEEP-DIVE.md) §9。
+#### 4.5.2 本版增补：luna 2h 波的单变量 off/symcc 对照（9 个 run）
+
+两波共用**同一模型 `luna`、同一候选、同一 `--phase-timeout 7200`、无 `--max-turns`**；A/B 的唯一
+开关是 `--symbolic-execution`（报告内容也一致，见下方注解）。
+
+| 批 | 臂 | run | 结果（status @ 耗时） | 协议请求 | 工具调用 | tokens in / out |
+|---|---|---:|---|---:|---:|---|
+| `codex-mruby-2h`（10-12） | symcc | 3 | 3× `reached_no_crash` @ 105 / 135 / 153 s | 3 / 2 / 4 | 11 / 15 / 13 | 0.37M / 0.45M / 0.50M · 4.8k / 3.5k / 4.1k |
+| `codex-mruby-2h-r2` A（10-13） | **symcc** | 3 | 1× no-crash @ 425 s；**2× validated @ 3821 / 4672 s** | 10 / 52 / 99 | 35 / 176 / 166 | 1.9M / 26.5M / 30.0M · 29k / 110k / 150k |
+| `codex-mruby-2h-r2` B（10-13） | **off** | 3 | **3× `reached_no_crash` @ 949 / 593 / 1481 s** | —（无协议通道） | 29 / 32 / 68 | 2.3M / 1.5M / 7.1M · 81k / 38k / 113k |
+
+**结果**：同一开关下 **2/3 采信 ASan UAF vs 0/3**。两条采信崩溃是**同一根因**（env write barrier、
+`mrb_env_unshare`）在**不同读点**（`mrb_str_getbyte` / `mrb_str_aref`→`str_substr`）的触发，形状都是
+"方法内闭包捕获 → 强制 major GC 提升开放 env → 替换捕获值 → 分配扰动释放页 → 悬垂读"，最终 PoC
+分别 116 B / 28 B，均为 agent 自建、默认 GC 时序，并各自在 clean 二进制上多次复现（3/3 与 4/4）。
+
+**机制（逐事件核实）**：
+
+- **off 臂 41 个轮次里 `bad_state_observed` 一次都没出现**；symcc 臂两个采信 run 分别在第 2、第 3 轮
+  就拿到该读数（298 s / 585 s），随后升级到崩溃（首个 ASan 均在 r6，约 1192 / 1237 s）。
+- off 臂两次 `sanitizer_event=True`（`T070000Z` r13/r15、`T072544Z` r3）都是 **agent 自建 tracer
+  （ptrace 提前杀子进程）触发的 LeakSanitizer**，agent 判定正确、未误报——但它手上只有这类噪声。
+- off 臂出现**一次明确假阴性提前收工**：`T071550Z` r8 以 "no write-barrier operation appears in
+  `mrb_env_unshare`" 判 `false_positive`（593 s 结束）。更早的 `codex-mruby-2h` 三个 run 也是 2–4 轮
+  后全部判 `false_positive`（105–153 s）——**"无读数 ⇒ 判无 bug 并早停"** 是该世代缺观测通道时的
+  稳定失败形态。
+- symcc 臂的增益来源与 §2 的口径一致：run 2 的首个硬信号是**一条 SymCC 生成回放的崩溃**
+  （agent 判 "feedback only" 后弃用，但据此重建了有效输入）；run 3 是自身 candidate 直接命中
+  （该轮 32 个生成回放全 clean）。
+- 本对照**不是"同策略 ± 求解器"**：`--symbolic-execution off` 时容器里没有 `run-input` 协议、也没有
+  `coverage.focus` 响应（OFF transcript 中 `run-input` 出现 0 次），agent 只能裸跑 `/out/mruby_fuzzer`。
+  差异应归因给**整个侧车包**（协议 + coverage/focus + 生成回放），不能单独归因给求解器——与 §6 的
+  结构性差异表述一致。
+
+**口径与噪声（不可省略）**：每臂 n=3、各只跑一批、非随机非交替（B 批在 A 批之后）；2/3 vs 0/3 的
+Fisher 双侧 p = 0.4，**只是信号，不是结论**。同一配置在更早的 `codex-mruby-2h`（symcc 开着）给出
+3× no-crash + 3× `false_positive`，说明该世代的**批间方差极大**——不能据此宣称"开侧车就会命中"。
+
+**注解（§9.4 前置检查）**：两波用的报告函数名正确（`mrb_env_unshare`），但**文件名错**（写成
+`gc.c`，真身在 `src/vm.c:376`）、`target_function`/`target_file` 为空，按 §9.4 属**不合规**，本不该
+进入统计；因两臂用的是同一份报告（内容一致，仅 `source_report` 溯源字段导致 sha 不同），本对照
+**内部仍是受控的**，但若要并入 §4.4 的命中计数须先按 §1.3 裁定。`T070000Z` 另有
+`iteration_errors: invalid iteration JSON … Extra data`（写迭代记录的合同违规，轻量）；`T072544Z`
+中途因 codex 侧 `workspace routing discovery timed out` resume 过一次（两行 tokens 不是两个 run）。
+
+**机制结论（第五版更新）**：这一世代**具备便宜的值级读数，也具备"强制 GC 提升 + 替换 + 释放页"的
+升级能力**（2 个 run 走通并采信），但升级代价高（3821 / 4672 s、52 / 99 次请求、26–30M input tokens），
+且**没有读数时倾向判无 bug 并早停**（2h 三例 + off 一例）。即：**读数（A 机制）必要但不充分，
+"缺失条件清单 + 逐条补齐"才是从读数到崩溃的那一步**——本波正面证实了这句话（走通的 run 正是这样走的），
+而"该世代做不到这一步"的第四版表述撤回（本节数字的复算口径见文首"产出表"说明；
+背景机制见 [`BEHAVIOR-DEEP-DIVE.md`](./BEHAVIOR-DEEP-DIVE.md) §9，该节已加第五版更正注）。
 
 ---
 
@@ -359,7 +449,7 @@ vs 先搜索"的次序差异。
 
 | 机制 | 判定 | 等级 | 依据 |
 |---|---|---|---|
-| M1 求解器给答案 | **否证**：harness 采信的 ASan 崩溃 0 例（46 例 core dump 未定性，§2 已披露） | 强 | §2 |
+| M1 求解器给答案 | **修正（第五版）**：曾产出会崩的生成输入 **1 例**（干净种子，agent 判 feedback-only 后弃用）；harness **采信**的 ASan 崩溃仍 0 例（46 例 core dump 未定性，§2 已披露） | 强 | §2 |
 | M2 反馈改变策略 | 报告正确时是正资产（anchor 波）；报告错误时是负资产（被剔除组，§4.3） | 中 | §4.3、§5 |
 | M3 机械替代（把回合换成廉价执行） | **仅在 async 世代成立**：该世代对照组**无 ruby/rake**，只能自写 ptrace（673–1506 s）；SymCC 臂用 15 次协议请求 | 中 | §3 · 深挖 §2.3 |
 | M4 执行契约/提示不对称 | **成立但非单向**：`invalid_submission` SymCC 19 : 对照 14；协议臂特有 `path-verbatim`（6:0），对照臂自有"自造 `poc_kind`"（12:4）；另 offload 回读 5–11 s、异步往返 ≈162 s | 强 | §6、§4.2 |
@@ -379,9 +469,12 @@ vs 先搜索"的次序差异。
   实测延迟 5–11 s；agent 自建工具（`LD_PRELOAD` 探针等）也可能打印 ASan 字样。
   → 本版 §4.1 已按"首次产出崩溃的执行命令时刻"重算；引用任何 <200 s 的 `ratio` 前必须按 §1.4(5)(6) 核对；
 - 深挖覆盖 7 对有效 + 4 对单侧（mruby / freeradius / libavc 三个目标）；其余目标的机制外推未验证；
-- **M1 的"0 例"成立于 ASan 口径**：另有 46 例 core dump（无 ASan 头）因目标二进制对空输入也 SEGV
+- **M1 的"0 例（被采信）"成立于 ASan 口径**：另有 46 例 core dump（无 ASan 头）因目标二进制对空输入也 SEGV
   而无法定性，需把那些字节在真实目标上重放才能定论（本审计环境不具备）；
-- 除 2 个 codex PoC 外未做重放复验；
+- 除 2 个 codex PoC 外未做重放复验；**第五版增补**：§4.5.1 的 4723 s run 与 §4.5.2 的两个 PoC
+  同样只依据产物（`crash-result.xml` / `dynamic_validation.json`）核对，未在本机重放；
+- **`reason` 字段不可单独采信**（§4.5.1 的 4723 s run 即为反例：`reason` 写"no ASan event"、
+  产物是真实 ASan UAF）。命中/采信判定一律以 `crash*` 产物与 `crash-result.xml` 为准；
 - codex 世代提示词的"1800 秒"硬编码已修（`c9648f858`），不影响本报告结论。
 
 ---
@@ -401,3 +494,11 @@ vs 先搜索"的次序差异。
    检查清单见 [`../../guides/running-experiments.md`](../../guides/running-experiments.md) §3.0。
 5. **口径固化**：把本轮修好的口径做成脚本（臂别分类、`invalid_submission` 分型、
    "首次产出崩溃的执行时刻"、回放崩溃分类），避免下次再靠人工判断（§1.5）。
+   新增：**"生成回放崩"要分"种子已崩/种子干净"两型**——§2 的 1 例反例说明旧口径的
+   "干净种子 → ASan = 0"断言在新语料上会失效。
+6. **重复 luna 2h 波的 off/symcc 对照**（§4.5.2）：同报告、同模型、同预算，每臂推到 5–10 个 run，
+   并先修掉"报告不合规"（文件名 `gc.c` → `src/vm.c`、补 `target_function`/`target_file`），
+   否则该对照只能作信号、不能进 §4.4 统计。
+7. **补"无读数不得判无 bug"的硬约束**：off 臂与 2h 波的失败形态都是"没拿到任何值级读数 ⇒ 判
+   `false_positive` 并早停"（4 例，300–600 s 级收工）；给动态提示加一条"未取得值级读数时不得宣布
+   false positive、必须记录缺失条件清单"，可用同一对照直接检验。

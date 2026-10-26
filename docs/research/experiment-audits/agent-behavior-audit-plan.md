@@ -229,7 +229,7 @@ model steps、各行为类别计数）、时间（wall、首个任意 ASan、首
 | `milestones.csv` | 每 run 事件线 | 抽查含"提示晚于事件"的案例 | ⭕ 以 `timeline.py` + 报告 §3/§4 的时间线表格代替 |
 | `pairs.csv` / `PAIRS.md` | 配对表 + 机制判据 | 至少覆盖 41 对 | ✅ 44 对；另有 `pairs2.csv`（配对口径修正版）与 `metrics_deep.csv` |
 | `FAILURES.md` | 失败分类 × 数量 × 逐例解剖（≥8 例） | 每类至少 1 例逐回合复盘 | ✅ 并入 `AUDIT-REPORT.md` §4.2/§4.3/§4.5 与 `BEHAVIOR-DEEP-DIVE.md` §7–§9（契约 19:14、锚定 71 轮、codex 11 例） |
-| `AUDIT-REPORT.md` | 按世代分层的机制证据矩阵 + 案例解剖 + 下一步建议 | 每条机制标 支持/否证/无法区分 + 证据等级 | ✅ **第四版·校对版**（§0 一页版结论；§1.5 列出本轮自查修正的 9 处；机制矩阵带等级） |
+| `AUDIT-REPORT.md` | 按世代分层的机制证据矩阵 + 案例解剖 + 下一步建议 | 每条机制标 支持/否证/无法区分 + 证据等级 | ✅ **第五版**（§0 一页版结论；§1.5/§1.6 自查清单；§4.5.2 增补 luna 2h 波 off/symcc 对照；机制矩阵带等级） |
 | `BEHAVIOR-DEEP-DIVE.md` | （计划外新增）两臂"分析—构造"循环的逐事件对照 | 每条结论可回溯到 transcript 时刻 + 原文 | ✅ 7 对有效实验 + 4 对单侧命中 + 锚定组 + codex 世代 |
 | `notebook.py` | （计划外新增）逐事件"命令 + 关键输出"日志 | 对任一 run 可复算 | ✅ `results/experiments/agent-behavior-audit/notebook.py` |
 

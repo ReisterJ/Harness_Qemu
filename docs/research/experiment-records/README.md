@@ -59,6 +59,8 @@ YYYY-MM-DD-<target>-<experiment-topic>.md
 | 2026-10-05 | [MRuby 57672 supervisor postfix rerun](2026-10-05-mruby-57672-supervisor-postfix-rerun.md) | 修复后 supervisor 是否按预期纠偏 | 否 | 否 | supervisor 成功拦截后台 fuzz / broad fuzzing；但 off 组暴露 SymCC 产物，不能作为干净对照 |
 | 2026-10-06 | [MRuby 57672 clean off / supervisor ablation](2026-10-06-mruby-57672-clean-supervisor-ablation.md) | 干净 off 条件下 supervisor 是否改变已知漏洞复现过程 | 否 | 未确认 | 两组均未产出目标 UAF PoC；rules 组有未验收的逻辑异常线索，时间差约 100 秒，单次实验不足以支持效果结论 |
 | 2026-10-09 | [MRuby 57672 静态报告版本对照](2026-10-09-mruby-57672-static-report-versions.md) | 同一目标用过哪些静态报告、各波次分别用哪份 | — | — | 共 6 种内容；`targets/mruby-arvo-feedback/static-report-57672-v2.json` 已删；**10-08 分支会话最后使用的是 `results/experiments/mruby-async-paired-20260923/static_analysis.json`**（原描述 + `location` 锚点） |
+| 2026-10-22 | [MRuby 57672 deepseek-flash 专家报告](2026-10-22-mruby-57672-deepseek-expert-report.md) | 20k 专家级静态报告能否让 deepseek-flash 复现候选 | 否（命中候选外缺陷） | **是** | 1035s `validated`，但崩溃点为同 commit 另一处真实 UAF（`array-ext/src/array.c:224`，`compact!`）；4.0.0 已修 |
+| 2026-10-22 | [MRuby 57672 codex/luna 状态构造报告](2026-10-22-mruby-57672-codex-extreme-v3.md) | 静态报告写入"状态构造过程"（S0–S6 + Part A–D）后，此前 4 次失败的 codex/luna 能否命中 | **是** | 否 | 同模型同预算：2086s、第 4 轮命中 `mrb_ary_entry@src/array.c:1245`（沙箱 3/3 + 独立 3/3）；归因实验显示 v2 第 4 轮只差"夹层循环 + 一次无关分配"两步 |
 
 > **静态报告路径注记**：本目录 10-04～10-06 的记录里写的 `targets/mruby-arvo-feedback/static-report-57672-v2.json`
 > 已于 2026-10-08 删除（该路径在记录当时是正确的历史事实）。要复原当时用的那一版或确认"最后使用的是哪份"，
