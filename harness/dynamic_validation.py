@@ -1082,6 +1082,22 @@ def _candidate_observation_markers(
     return markers
 
 
+def _telemetry_count(value: Any) -> float:
+    """Coerce a summary counter to float without letting telemetry kill a run.
+
+    The execution-protocol worker reports ``errors`` as a list on its fallback
+    path (when it cannot stop cleanly) and as a count on the normal path.  A
+    bare ``float()`` therefore raised TypeError inside the error handler and
+    discarded an otherwise complete phase.  A message list is reported as its
+    length; anything unparseable counts as zero.
+    """
+    if isinstance(value, (list, tuple)):
+        return float(len(value))
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
 def _make_symcc_feedback(
     *,
     round_id: int,
@@ -2189,12 +2205,12 @@ async def _run_prebuilt_symcc_agent(
             }
     return result, {
         "dynamic_validation": time.time() - started,
-        "execution_protocol_requests": float(summary.get("requests", 0)),
-        "execution_protocol_invalid": float(summary.get("invalid_requests", 0)),
-        "execution_protocol_errors": float(summary.get("errors", 0)),
-        "symbolic_execution_session": float(summary.get("symcc_execution_s", 0)),
-        "coverage_requests": float(summary.get("coverage_requests", 0)),
-        "coverage_errors": float(summary.get("coverage_errors", 0)),
+        "execution_protocol_requests": _telemetry_count(summary.get("requests", 0)),
+        "execution_protocol_invalid": _telemetry_count(summary.get("invalid_requests", 0)),
+        "execution_protocol_errors": _telemetry_count(summary.get("errors", 0)),
+        "symbolic_execution_session": _telemetry_count(summary.get("symcc_execution_s", 0)),
+        "coverage_requests": _telemetry_count(summary.get("coverage_requests", 0)),
+        "coverage_errors": _telemetry_count(summary.get("coverage_errors", 0)),
     }, summary
 
 

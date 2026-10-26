@@ -11,6 +11,7 @@ from harness.config import TargetConfig
 from harness.dynamic_validation import (
     _execute_prebuilt_protocol_request,
     _prepare_prebuilt_symcc_protocol,
+    _telemetry_count,
 )
 from harness.execution_protocol import (
     INPUT_ROOT,
@@ -899,3 +900,24 @@ def test_protocol_runner_wait_follows_the_phase_budget(monkeypatch):
     _prepare_prebuilt_symcc_protocol("target", target, 7200)
     runner = written["/work/validation/run-input"]
     assert b"EXECUTION_PROTOCOL_WAIT_SECONDS:-7260" in runner
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        (0, 0.0),
+        (7, 7.0),
+        ("12", 12.0),
+        (None, 0.0),
+        (["boom", "traceback line"], 2.0),
+        ((), 0.0),
+        ({"unexpected": "shape"}, 0.0),
+    ],
+)
+def test_telemetry_count_survives_worker_fallback_shapes(value, expected):
+    """The worker reports ``errors`` as a list when it cannot stop cleanly.
+
+    A bare ``float()`` there raised TypeError inside the error handler, which
+    discarded a phase whose crash had already been collected.
+    """
+    assert _telemetry_count(value) == expected
