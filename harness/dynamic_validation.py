@@ -325,6 +325,14 @@ async def run_dynamic_validation(
                 status=str(instrumentation_context.get("status", "disabled")),
                 errors=tuple(str(x) for x in instrumentation_context.get("errors", [])),
             )
+        if probe_instrumentation is not None and instrumentation_result is not None:
+            instrumentation_result = replace(
+                instrumentation_result,
+                manifest={
+                    **(instrumentation_result.manifest or {}),
+                    "probe_build": probe_instrumentation,
+                },
+            )
         _persist_instrumentation(instrumentation_result, instrumentation_result_path)
 
         observed_reached: list[str] = []

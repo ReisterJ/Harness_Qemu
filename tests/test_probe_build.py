@@ -618,3 +618,14 @@ def test_probe_channel_rejects_fields_it_does_not_know(monkeypatch):
     assert response["status"] == "invalid_request"
     assert "trace_path" in response["errors"][0]
     assert "probe-template.json" in response["errors"][1]
+
+
+def test_trace_summary_says_how_many_values_it_dropped():
+    # The first live run lost a round to this: 29 NAL headers were summarised as
+    # 8 values with nothing saying 21 were missing.
+    from harness.probe_trace import parse_trace
+
+    raw = b"".join(b"@@VPP i nal_header_type %d\n" % i for i in range(29))
+    text = parse_trace(raw).describe()
+    assert "… (+21 more)" in text
+    assert "keep the first 8" in text

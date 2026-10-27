@@ -61,13 +61,25 @@ class ProbeTrace:
             for name in self.hits[:limit]:
                 count = self.hit_counts.get(name, 1)
                 lines.append(f"  {name}" + (f"  x{count}" if count > 1 else ""))
+        dropped = False
         if self.values:
             lines.append("observed values:")
             for name in list(self.values)[:limit]:
                 seen = self.values[name]
-                lines.append(f"  {name} = {', '.join(seen)}")
+                total = self.counts.get(name, len(seen))
+                rendered = ", ".join(seen)
+                if total > len(seen):
+                    dropped = True
+                    rendered += f", … (+{total - len(seen)} more)"
+                lines.append(f"  {name} = {rendered}")
         if not self.hits and not self.values:
             lines.append("no probe output was produced")
+        if dropped:
+            lines.append(
+                f"(per-name values keep the first {MAX_VALUES_PER_NAME}; the count "
+                "after each name is complete. Use an _ONCE variant or a distinct "
+                "name per condition when you need the later occurrences.)"
+            )
         if self.truncated:
             lines.append("(trace truncated: summary keeps first occurrences only)")
         if self.unparsed:
