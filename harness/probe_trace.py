@@ -249,4 +249,29 @@ still in the file.
 - Names must not contain spaces.
 - A trace records what the program printed.  It is not evidence of a bug: only
   the clean binary decides whether a crash is real.
+
+## Running your build with a trace
+
+Copy `probe-template.json` and edit it; do not invent fields.
+
+    {
+      "schema_version": 1,
+      "request_id": "probe-001",
+      "kind": "probe",
+      "input_path": "/work/validation/inputs/example.bin",
+      "program_args": ["{input_file}"],
+      "timeout_s": 60
+    }
+
+- `request_id` must match the file name and is single-use.
+- `input_path` must point inside `/work/validation/inputs`: that is where your
+  candidate inputs live.
+- `program_args` is the argv for your build and must contain `{input_file}`
+  exactly once; the harness replaces it with `input_path`.
+- The trace location is chosen by the harness and exported as `VPP_TRACE`, so
+  you never set it.
+
+The response reports `status`, `exit_code`, `sanitizer_event`, and two readings
+of the same trace: `trace.events` / `trace.hits` / `trace.values` and
+`trace_text`.  A crash here is a hypothesis -- the clean binary is the oracle.
 """.encode()

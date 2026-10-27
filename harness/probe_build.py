@@ -31,6 +31,11 @@ PROBE_SOURCE = f"{PROBE_ROOT}/src"
 PROBE_BINARY = f"{PROBE_ROOT}/probe"
 PROBE_LOG = f"{PROBE_ROOT}/build.log"
 BUILD_KIND = "build"
+PROBE_KIND = "probe"
+PROBE_REQUEST_KEYS = frozenset(
+    {"schema_version", "request_id", "kind", "input_path", "program_args",
+     "timeout_s", "env"}
+)
 BUILD_RUNNER_PATH = "/work/validation/run-build"
 PROBE_RUNNER_PATH = "/work/validation/run-probe"
 PROBE_INCLUDE = f"{PROBE_ROOT}/include"
@@ -270,6 +275,17 @@ def build_template() -> bytes:
         "kind": BUILD_KIND,
         "timeout_s": 300,
         "from_clean": False,
+    }, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+def probe_template() -> bytes:
+    return (json.dumps({
+        "schema_version": 1,
+        "request_id": "probe-001",
+        "kind": PROBE_KIND,
+        "input_path": "/work/validation/inputs/example.bin",
+        "program_args": ["{input_file}"],
+        "timeout_s": 60,
     }, indent=2, ensure_ascii=False) + "\n").encode()
 
 

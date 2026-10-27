@@ -55,7 +55,10 @@ only from the static report below and the source in front of you.
   the build command)
 - Build: `{BUILD_RUNNER_PATH} REQUEST.json` -- see `{PROBE_PROTOCOL_ROOT}/BUILD.md`
   and `build-template.json`
-- Run your build with a trace: `{PROBE_RUNNER_PATH} REQUEST.json`
+- Run your build with a trace: `{PROBE_RUNNER_PATH} REQUEST.json` -- see
+  `{PROBE_PROTOCOL_ROOT}/PROBES.md` and `probe-template.json`. Copy the
+  template; do not invent fields (input paths live under
+  `/work/validation/inputs`).
 - Artifact the build must leave behind: `{PROBE_BINARY}`
 - Build budget: {max_builds} builds
 

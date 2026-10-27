@@ -49,7 +49,8 @@ class ExecutionRequest:
 
 
 def parse_request(raw: bytes | str, *, filename: str | None = None,
-                  max_timeout_s: int = 300) -> ExecutionRequest:
+                  max_timeout_s: int = 300,
+                  allowed_keys: frozenset[str] | None = None) -> ExecutionRequest:
     if isinstance(raw, bytes):
         if len(raw) > 128 * 1024:
             raise ExecutionRequestError("request exceeds the 128 KiB limit")
@@ -64,6 +65,15 @@ def parse_request(raw: bytes | str, *, filename: str | None = None,
         raise ExecutionRequestError(f"request is not valid UTF-8 JSON: {exc}") from exc
     if not isinstance(value, dict) or value.get("schema_version") != 1:
         raise ExecutionRequestError("request must be a schema_version 1 JSON object")
+    if allowed_keys is not None:
+        unknown = sorted(set(value) - allowed_keys)
+        if unknown:
+            raise ExecutionRequestError(
+                "unknown request field(s): "
+                + ", ".join(unknown)
+                + "; allowed fields are "
+                + ", ".join(sorted(allowed_keys))
+            )
     request_id = value.get("request_id")
     if not isinstance(request_id, str) or not _SAFE_ID.fullmatch(request_id):
         raise ExecutionRequestError("request_id must be a safe identifier")

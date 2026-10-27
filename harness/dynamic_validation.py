@@ -51,7 +51,9 @@ from .probe_build import (
     BUILD_KIND,
     BUILD_RUNNER_PATH,
     PROBE_INCLUDE,
+    PROBE_KIND,
     PROBE_PROTOCOL_ROOT,
+    PROBE_REQUEST_KEYS,
     PROBE_RUNNER_PATH,
     PROBE_TRACE_ROOT,
     probe_run_runner_script,
@@ -59,6 +61,7 @@ from .probe_build import (
     build_readme,
     build_runner_script,
     build_template,
+    probe_template,
     PROBE_BINARY,
     PROBE_CLEAN_DIGEST,
     PROBE_DIFFS,
@@ -1791,6 +1794,9 @@ def _prepare_probe_build(container: str, target: TargetConfig, phase_timeout_s: 
     docker_ops.write_file(
         container, f"{PROBE_PROTOCOL_ROOT}/build-template.json", build_template()
     )
+    docker_ops.write_file(
+        container, f"{PROBE_PROTOCOL_ROOT}/probe-template.json", probe_template()
+    )
     docker_ops.write_file(container, f"{PROBE_PROTOCOL_ROOT}/BUILD.md", build_readme())
 
 
@@ -2292,9 +2298,18 @@ def _execute_probe_run_request(
             ],
         }
     try:
-        request = parse_request(raw, filename=filename)
+        request = parse_request(
+            raw, filename=filename, allowed_keys=PROBE_REQUEST_KEYS
+        )
     except (ExecutionRequestError, UnicodeDecodeError) as exc:
-        return {"schema_version": 1, "status": "invalid_request", "errors": [str(exc)]}
+        return {
+            "schema_version": 1,
+            "status": "invalid_request",
+            "errors": [
+                str(exc),
+                "copy /work/validation/execution/probe-template.json and edit it",
+            ],
+        }
 
     trace_path = f"{PROBE_TRACE_ROOT}/{request.request_id}.txt"
     docker_ops.exec_sh(container, f"rm -f -- {shlex.quote(trace_path)}", timeout=15)
@@ -2450,7 +2465,7 @@ def _execute_prebuilt_protocol_request(
     build_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     kind = request_kind(raw)
-    if kind == "probe":
+    if kind == PROBE_KIND:
         return _execute_probe_run_request(
             container=container,
             target=target,

@@ -584,3 +584,37 @@ def test_dynamic_prompt_says_the_channel_is_still_open_after_a_failed_pass():
     assert "uninstrumented" in text
     assert "channel is still open" in text
     assert "Optional instrumentation" not in text
+
+
+def test_probe_template_is_a_request_the_harness_would_accept():
+    import json
+
+    from harness.execution_protocol import parse_request
+    from harness.probe_build import PROBE_REQUEST_KEYS, probe_template
+
+    payload = json.loads(probe_template())
+    parsed = parse_request(
+        json.dumps(payload).encode(),
+        filename=f"{payload['request_id']}.json",
+        allowed_keys=PROBE_REQUEST_KEYS,
+    )
+    assert parsed.program_args == ("{input_file}",)
+
+
+def test_probe_channel_rejects_fields_it_does_not_know(monkeypatch):
+    from harness import dynamic_validation as dv
+
+    monkeypatch.setattr(docker_ops, "exec_sh", lambda *a, **k: (0, "", ""))
+    response = dv._execute_probe_run_request(
+        container="target",
+        target=_target(),
+        raw=b'{"schema_version":1,"request_id":"p1","kind":"probe",'
+            b'"input_path":"/work/validation/inputs/a.bin",'
+            b'"program_args":["{input_file}"],"timeout_s":20,'
+            b'"trace_path":"/tmp/x"}',
+        filename="p1.json",
+        build_state={"artifact": {"path": "/work/build/probe", "request_id": "b1"}},
+    )
+    assert response["status"] == "invalid_request"
+    assert "trace_path" in response["errors"][0]
+    assert "probe-template.json" in response["errors"][1]
