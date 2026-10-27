@@ -80,3 +80,7 @@ probe_build:
   # before it can be reported as validated.
   clean_args: ["{input_file}"]
   clean_timeout_s: 60
+  # The pre-hunt instrumentation session.  It is short on purpose: place
+  # probes on the reported chain, get the build green, stop.
+  instrument_turns: 60
+  instrument_timeout_s: 900
