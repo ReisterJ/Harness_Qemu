@@ -61,6 +61,7 @@ YYYY-MM-DD-<target>-<experiment-topic>.md
 | 2026-10-09 | [MRuby 57672 静态报告版本对照](2026-10-09-mruby-57672-static-report-versions.md) | 同一目标用过哪些静态报告、各波次分别用哪份 | — | — | 共 6 种内容；`targets/mruby-arvo-feedback/static-report-57672-v2.json` 已删；**10-08 分支会话最后使用的是 `results/experiments/mruby-async-paired-20260923/static_analysis.json`**（原描述 + `location` 锚点） |
 | 2026-10-22 | [MRuby 57672 deepseek-flash 专家报告](2026-10-22-mruby-57672-deepseek-expert-report.md) | 20k 专家级静态报告能否让 deepseek-flash 复现候选 | 否（命中候选外缺陷） | **是** | 1035s `validated`，但崩溃点为同 commit 另一处真实 UAF（`array-ext/src/array.c:224`，`compact!`）；4.0.0 已修 |
 | 2026-10-22 | [MRuby 57672 codex/luna 状态构造报告](2026-10-22-mruby-57672-codex-extreme-v3.md) | 静态报告写入"状态构造过程"（S0–S6 + Part A–D）后，此前 4 次失败的 codex/luna 能否命中 | **是** | 否 | 同模型同预算：2086s、第 4 轮命中 `mrb_ary_entry@src/array.c:1245`（沙箱 3/3 + 独立 3/3）；归因实验显示 v2 第 4 轮只差"夹层循环 + 一次无关分配"两步 |
+| 2026-10-27 | [arvo-62290 构建期插桩 + codex/luna 首轮实跑](2026-10-27-arvo-62290-probe-instrumentation-codex-luna.md) | 构建期插桩（agent 读报告插 `VPP_*`）在真实模型下能否产出可用观察点、hunt 能否据此看到运行时状态 | 否 | 否 | 插桩 316s、24 个观察点覆盖整条执行链；hunt 命中崩溃函数 8 次，trace 直接读出"`-1` 在 resamp 内产生、到调用点已变成 `0`"；未命中源于三处工程缺陷（`_ONCE` 丢逐层变化、摘要隐瞒截断、无请求模板），均已修复 |
 
 > **静态报告路径注记**：本目录 10-04～10-06 的记录里写的 `targets/mruby-arvo-feedback/static-report-57672-v2.json`
 > 已于 2026-10-08 删除（该路径在记录当时是正确的历史事实）。要复原当时用的那一版或确认"最后使用的是哪份"，
