@@ -76,3 +76,7 @@ probe_build:
     cp build-probe/svc_dec_fuzzer /work/build/probe
   timeout_s: 900
   max_builds: 30
+  # How to invoke the untouched binary when a submitted crash is replayed
+  # before it can be reported as validated.
+  clean_args: ["{input_file}"]
+  clean_timeout_s: 60

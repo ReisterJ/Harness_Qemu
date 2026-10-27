@@ -163,6 +163,20 @@ class TargetConfig:
                     "probe_build must be a mapping with a non-empty 'command'"
                 )
             probe_build = dict(probe_build)
+            clean_args = probe_build.get("clean_args", ["{input_file}"])
+            if (
+                not isinstance(clean_args, list)
+                or not clean_args
+                or len(clean_args) > 64
+                or not all(isinstance(arg, str) and "\x00" not in arg for arg in clean_args)
+                or any(len(arg) > 4096 for arg in clean_args)
+                or sum(arg.count("{input_file}") for arg in clean_args) != 1
+            ):
+                raise ValueError(
+                    "probe_build.clean_args must be a non-empty list of strings "
+                    "containing exactly one {input_file} placeholder"
+                )
+            probe_build["clean_args"] = list(clean_args)
         if symbolic_execution.get("default") is False:
             symbolic_execution["default"] = "off"
         symcc_config = symbolic_execution.get("symcc")

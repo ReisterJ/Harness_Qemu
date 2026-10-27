@@ -60,12 +60,16 @@ from .probe_build import (
     build_runner_script,
     build_template,
     PROBE_BINARY,
+    PROBE_CLEAN_DIGEST,
+    PROBE_DIFFS,
+    PROBE_PRISTINE,
     PROBE_SOURCE,
     ProbeBuildRequest,
     ProbeBuildRequestError,
     extract_diagnostics,
     extract_log_tail,
     parse_build_request,
+    parse_dirty_files,
     request_kind,
 )
 from .instrumentation import select_provider
@@ -509,6 +513,27 @@ async def run_dynamic_validation(
                 reachability_evidence=reachability,
                 reason=reason,
                 logic=logic,
+            ), result, timings
+
+        clean_check = _clean_replay_check(
+            container=container,
+            target=target,
+            poc_bytes=poc_bytes,
+            poc_kind=poc_kind,
+        )
+        if clean_check.get("checked") and not clean_check.get("reproduced"):
+            return dynamic_result(
+                candidate_id=selected_id,
+                status="false_positive",
+                reached_functions=reached,
+                reachability_evidence=reachability,
+                reason=(
+                    "the clean binary does not reproduce this crash, so it only "
+                    "exists in the build you modified. Resubmit after "
+                    "`from_clean: true` or remove the observation that changes "
+                    "program behaviour. Clean replay output:\n"
+                    + str(clean_check.get("output_tail") or "")
+                ),
             ), result, timings
 
         crash_output = result_data["crash_output"][:10_000]
@@ -1715,6 +1740,7 @@ def _prepare_probe_build(container: str, target: TargetConfig, phase_timeout_s: 
     if rc:
         raise RuntimeError(f"cannot prepare probe build directories: {err[-400:]}")
     _reset_probe_workspace(container, target)
+    _snapshot_probe_pristine(container, target)
     for source_name, destination in (settings.get("files") or {}).items():
         local = Path(target.dockerfile_dir) / source_name
         if not local.is_file():
@@ -1966,21 +1992,146 @@ def _probe_build_settings(target: TargetConfig) -> dict[str, Any] | None:
         "timeout_s": int(settings.get("timeout_s") or 300),
         "max_builds": int(settings.get("max_builds") or 30),
         "files": {str(k): str(v) for k, v in files.items()},
+        "clean_args": tuple(settings.get("clean_args") or ("{input_file}",)),
+        "clean_timeout_s": int(settings.get("clean_timeout_s") or 60),
     }
 
 
+def _snapshot_probe_pristine(container: str, target: TargetConfig) -> None:
+    """Keep a byte-for-byte copy of the sources the working copy starts from.
+
+    The clean binary's digest is recorded at the same time: the replay that
+    decides whether a crash is real is only meaningful while that binary is the
+    one the image shipped.
+    """
+    clean = target.binary_path.split()[0] if target.binary_path else ""
+    digest = (
+        f"sha256sum {shlex.quote(clean)} > {shlex.quote(PROBE_CLEAN_DIGEST)} 2>/dev/null || true"
+        if clean
+        else "true"
+    )
+    rc, _out, err = docker_ops.exec_sh(
+        container,
+        f"rm -rf {shlex.quote(PROBE_PRISTINE)} && "
+        f"mkdir -p {shlex.quote(PROBE_PRISTINE)} && "
+        f"cp -a {shlex.quote(PROBE_SOURCE)}/. {shlex.quote(PROBE_PRISTINE)}/ && "
+        f"mkdir -p {shlex.quote(PROBE_DIFFS)} && "
+        f"{digest}",
+        timeout=300,
+    )
+    if rc:
+        raise RuntimeError(f"cannot snapshot probe sources: {err[-400:]}")
+
+
 def _reset_probe_workspace(container: str, target: TargetConfig) -> None:
-    """Re-seed the agent's working copy from the pristine sources."""
-    source = shlex.quote(target.source_root.rstrip("/") + "/.")
+    """Re-seed the agent's working copy from the pristine snapshot.
+
+    The snapshot is taken once, before the agent sees the working copy, so a
+    reset never depends on the state of ``source_root`` at reset time.
+    """
+    if docker_ops.exec_sh(container, f"test -d {shlex.quote(PROBE_PRISTINE)}", timeout=15)[0] == 0:
+        seed = shlex.quote(PROBE_PRISTINE.rstrip("/") + "/.")
+    else:
+        seed = shlex.quote(target.source_root.rstrip("/") + "/.")
     rc, _out, err = docker_ops.exec_sh(
         container,
         f"rm -rf {shlex.quote(PROBE_SOURCE)} && "
         f"mkdir -p {shlex.quote(PROBE_SOURCE)} && "
-        f"cp -a {source} {shlex.quote(PROBE_SOURCE)}/",
+        f"cp -a {seed} {shlex.quote(PROBE_SOURCE)}/",
         timeout=300,
     )
     if rc:
         raise RuntimeError(f"cannot seed probe workspace: {err[-400:]}")
+
+
+def _probe_source_changes(
+    container: str, build_index: int
+) -> tuple[list[str], str | None]:
+    """Diff the working copy against the pristine snapshot, once per build."""
+    rc, out, err = docker_ops.exec_sh(
+        container,
+        f"diff -rq --exclude=.git {shlex.quote(PROBE_PRISTINE)} {shlex.quote(PROBE_SOURCE)}",
+        timeout=120,
+    )
+    if rc not in (0, 1):
+        return [], None
+    changed = parse_dirty_files((out or "") + "\n" + (err or ""))
+    if not changed:
+        return [], None
+    diff_path = f"{PROBE_DIFFS}/build_{build_index:02d}.diff"
+    parts = [
+        f"diff -uN {shlex.quote(f'{PROBE_PRISTINE}/{relative}')} "
+        f"{shlex.quote(f'{PROBE_SOURCE}/{relative}')}"
+        for relative in changed[:40]
+    ]
+    docker_ops.exec_sh(
+        container,
+        "{ " + " ; ".join(parts) + " ; } 2>/dev/null | head -c 400000 > "
+        + shlex.quote(diff_path),
+        timeout=120,
+    )
+    return changed, diff_path
+
+
+def _clean_replay_check(
+    *,
+    container: str,
+    target: TargetConfig,
+    poc_bytes: bytes,
+    poc_kind: str,
+) -> dict[str, Any]:
+    """Replay a submitted PoC against the clean binary before accepting it.
+
+    A crash in the agent's own build is a hypothesis: the build may carry an
+    edit that invented it.  Replaying on the untouched binary keeps the find
+    phase from reporting a false positive that the independent grade would
+    reject anyway.
+    """
+    settings = _probe_build_settings(target)
+    if settings is None:
+        return {"checked": False, "reason": "probe builds are not configured"}
+    if poc_kind != "file":
+        return {"checked": False, "reason": f"poc_kind {poc_kind!r} is not replayable"}
+    guest = "/work/validation/clean-replay/poc"
+    try:
+        rc, _out, _err = docker_ops.exec_sh(
+            container,
+            f"sha256sum -c --status {shlex.quote(PROBE_CLEAN_DIGEST)}",
+            timeout=60,
+        )
+        if rc:
+            return {
+                "checked": False,
+                "reason": (
+                    f"{target.binary_path} no longer matches the digest recorded "
+                    "at prepare time; the replay would not be against the clean binary"
+                ),
+            }
+        docker_ops.exec_sh(
+            container, "mkdir -p /work/validation/clean-replay", timeout=20
+        )
+        docker_ops.write_file(container, guest, poc_bytes)
+        request = ExecutionRequest(
+            request_id="clean-replay",
+            input_path=guest,
+            program_args=tuple(settings["clean_args"]),
+            timeout_s=settings["clean_timeout_s"],
+            env={},
+        )
+        run = _run_protocol_binary(
+            container=container,
+            binary=target.binary_path,
+            request=request,
+            input_path=guest,
+        )
+    except Exception as exc:
+        return {"checked": False, "reason": f"{type(exc).__name__}: {exc}"}
+    return {
+        "checked": True,
+        "reproduced": bool(run.get("sanitizer_event")),
+        "exit_code": run.get("exit_code"),
+        "output_tail": (run.get("output_tail") or "")[-2_000:],
+    }
 
 
 def _execute_probe_run_request(
@@ -2145,6 +2296,15 @@ def _execute_build_request(
                 "size": int(size_text.strip() or 0),
             }
             response["artifact"] = build_state["artifact"]
+            changed, diff_path = _probe_source_changes(
+                container, build_state["used"]
+            )
+            build_state["changed_files"] = changed
+            response["source_changes"] = {
+                "dirty": bool(changed),
+                "changed_files": changed,
+                "diff_path": diff_path,
+            }
     return response
 
 

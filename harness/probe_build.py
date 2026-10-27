@@ -4,12 +4,15 @@
 
 The agent may rebuild the target from source with its own observation
 statements (printers at the points it wants to see) and then run that build
-through a separate channel.  Two things make this safe to allow:
+through a separate channel.  Three things make this safe to allow:
 
 * the agent never supplies a command -- the build line comes from the target's
   ``probe_build.command`` so the orchestrator keeps deciding what runs;
 * the rebuilt artifact lands at a fixed path and is never the clean binary, so
-  the crash oracle used for grading stays untouched.
+  the crash oracle used for grading stays untouched;
+* the sources the working copy starts from are snapshotted first, so an edit is
+  always recoverable, always shows up as a diff, and a crash that only exists
+  in an edited build is caught by replaying the PoC on the clean binary.
 
 This module owns only the request contract and the in-container runner.  The
 execution side lives in ``dynamic_validation`` next to the run protocol.
@@ -32,6 +35,13 @@ BUILD_RUNNER_PATH = "/work/validation/run-build"
 PROBE_RUNNER_PATH = "/work/validation/run-probe"
 PROBE_INCLUDE = f"{PROBE_ROOT}/include"
 PROBE_TRACE_ROOT = f"{PROBE_ROOT}/traces"
+# A byte-for-byte copy of the sources taken before the agent gets the working
+# copy.  Every reset restores from here, so an edit -- deliberate or accidental
+# -- can always be undone and always shows up as a diff.
+PROBE_PRISTINE = f"{PROBE_ROOT}/pristine"
+PROBE_DIFFS = f"{PROBE_ROOT}/diffs"
+PROBE_CLEAN_DIGEST = f"{PROBE_ROOT}/clean.sha256"
+MAX_CHANGED_FILES = 200
 
 # Compiler diagnostics are the point of the build channel, but a full make log
 # is thousands of lines.  Keep every error, a few warnings, and a tail.
@@ -154,6 +164,57 @@ def extract_log_tail(*streams: str) -> str:
     return "…[truncated]\n" + merged[-MAX_LOG_TAIL_CHARS:]
 
 
+_SOURCE_SUFFIXES = (
+    ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".inc",
+    ".S", ".s", ".asm", ".py", ".rs", ".go",
+)
+
+
+def parse_dirty_files(text: str) -> list[str]:
+    """Changed paths from ``diff -rq pristine working`` output.
+
+    Paths are reported relative to the source root so the agent can map them
+    onto what it edited without knowing the absolute layout.  Directories the
+    build itself creates are dropped: a working copy that has been compiled
+    once is full of object files, and listing them would bury the actual edits.
+    """
+    changed: list[str] = []
+    seen: set[str] = set()
+
+    def normalize(raw: str) -> str:
+        for prefix in (f"{PROBE_PRISTINE}/", f"{PROBE_SOURCE}/"):
+            if raw.startswith(prefix):
+                raw = raw[len(prefix):]
+                break
+        return raw[2:] if raw.startswith("./") else raw
+
+    for line in (text or "").splitlines():
+        line = line.strip()
+        entry: tuple[str, str] | None = None
+        if line.startswith("Files ") and " and " in line:
+            entry = (line[6:].split(" and ", 1)[0].strip(), "file")
+        elif line.startswith("Only in "):
+            location, _, name = line[8:].rpartition(": ")
+            if name:
+                side = "added" if location.startswith(PROBE_SOURCE) else "removed"
+                entry = (f"{location.rstrip('/')}/{name}", side)
+        if entry is None:
+            continue
+        relative, side = normalize(entry[0]), entry[1]
+        if not relative or relative in seen:
+            continue
+        if relative == ".git" or relative.startswith(".git/"):
+            continue
+        if side == "added" and not relative.endswith(_SOURCE_SUFFIXES):
+            continue
+        seen.add(relative)
+        changed.append(relative)
+        if len(changed) >= MAX_CHANGED_FILES:
+            break
+    return changed
+
+
+
 def _runner_script(tool: str, what: str, wait_seconds: int) -> bytes:
     """One handshake for every tool, so the audit trail cannot diverge."""
     template = b'''#!/bin/sh
@@ -230,9 +291,19 @@ Request fields:
 - `timeout_s`: 1..900
 - `from_clean`: rebuild from the pristine sources, discarding your edits
 
+`{PROBE_PRISTINE}` is a byte-for-byte copy of the pristine sources taken before
+you were given the working copy, so nothing you do to the working copy is
+unrecoverable.  Every successful build also writes a diff against it to
+`{PROBE_DIFFS}/build_<n>.diff`, and the response reports `source_changes` with
+the files you touched.
+
 The response carries `exit_code`, `duration_s`, `errors` (compiler error lines,
 deduplicated, up to {MAX_ERROR_ENTRIES}), and `log_tail`.  A failed build is a
 normal result: read `errors`, fix, and submit a new request id.
+
+A crash in your build is a hypothesis, not a finding: the submitted PoC is
+replayed against the clean binary before it can be accepted, and a crash that
+only happens in an edited build is reported as `false_positive`.
 
 You cannot choose the build command; it comes from the target configuration.
 """.encode()

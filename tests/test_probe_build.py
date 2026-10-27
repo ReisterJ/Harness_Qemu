@@ -303,3 +303,172 @@ def test_probe_run_reports_a_trace_and_never_claims_a_verdict(monkeypatch):
     assert response["build_id"] == "b1"
     assert response["trace"]["hits"] == ["ckpt"]
     assert "res_id = -1" in response["trace_text"]
+
+
+def test_parse_dirty_files_reports_edits_and_ignores_build_output():
+    from harness.probe_build import parse_dirty_files
+
+    text = "\n".join(
+        [
+            "Files /work/build/pristine/src/dec.c and /work/build/src/src/dec.c differ",
+            "Only in /work/build/src/src: helper.c",
+            "Only in /work/build/src/build-probe/CMakeFiles: dep.internal",
+            "Only in /work/build/src: CMakeCache.txt",
+            "Only in /work/build/pristine/src: removed.c",
+            "Only in /work/build/src/.git: index",
+            "Files /work/build/pristine/.git/HEAD and /work/build/src/.git/HEAD differ",
+        ]
+    )
+    assert parse_dirty_files(text) == ["src/dec.c", "src/helper.c", "src/removed.c"]
+
+
+def test_build_reports_the_source_diff_it_was_built_from(monkeypatch):
+    def fake_exec(_container, command, **_kwargs):
+        if command.startswith("diff -rq"):
+            return (
+                1,
+                "Files /work/build/pristine/src/dec.c and "
+                "/work/build/src/src/dec.c differ",
+                "",
+            )
+        if command.startswith("test -x"):
+            return 0, "4096", ""
+        return 0, "", ""
+
+    monkeypatch.setattr(docker_ops, "exec_sh", fake_exec)
+    state: dict = {"seeded": True}
+    response = _execute_build_request(
+        container="target",
+        target=_target(),
+        raw=_request(),
+        filename="build-001.json",
+        build_state=state,
+    )
+    assert response["status"] == "completed"
+    assert response["source_changes"]["dirty"] is True
+    assert response["source_changes"]["changed_files"] == ["src/dec.c"]
+    assert response["source_changes"]["diff_path"].endswith("build_01.diff")
+    assert state["changed_files"] == ["src/dec.c"]
+
+
+def test_reset_prefers_the_pristine_snapshot_over_source_root(monkeypatch):
+    from harness import dynamic_validation as dv
+
+    commands: list[str] = []
+
+    def fake_exec(_container, command, **_kwargs):
+        commands.append(command)
+        return 0, "", ""
+
+    monkeypatch.setattr(docker_ops, "exec_sh", fake_exec)
+    dv._reset_probe_workspace("target", _target())
+    seed_command = next(c for c in commands if c.startswith("rm -rf"))
+    assert "pristine" in seed_command
+    assert "/src/libavc" not in seed_command
+
+
+def test_clean_replay_confirms_a_crash_that_survives_without_the_edit(monkeypatch):
+    from harness import dynamic_validation as dv
+
+    monkeypatch.setattr(docker_ops, "exec_sh", lambda *a, **k: (0, "", ""))
+    monkeypatch.setattr(docker_ops, "write_file", lambda *a, **k: None)
+    monkeypatch.setattr(
+        dv, "_run_protocol_binary",
+        lambda **_k: {
+            "status": "failed", "exit_code": 1, "duration_s": 0.2,
+            "stdout": "", "stderr": "AddressSanitizer: SEGV",
+            "output_tail": "AddressSanitizer: SEGV on unknown address",
+            "sanitizer_event": True,
+        },
+    )
+    check = dv._clean_replay_check(
+        container="target",
+        target=_target(binary_path="/out/svc_dec_fuzzer_clean"),
+        poc_bytes=b"POC",
+        poc_kind="file",
+    )
+    assert check == {
+        "checked": True,
+        "reproduced": True,
+        "exit_code": 1,
+        "output_tail": "AddressSanitizer: SEGV on unknown address",
+    }
+
+
+def test_clean_replay_rejects_a_crash_that_only_the_edit_produces(monkeypatch):
+    from harness import dynamic_validation as dv
+
+    monkeypatch.setattr(docker_ops, "exec_sh", lambda *a, **k: (0, "", ""))
+    monkeypatch.setattr(docker_ops, "write_file", lambda *a, **k: None)
+    monkeypatch.setattr(
+        dv, "_run_protocol_binary",
+        lambda **_k: {
+            "status": "completed", "exit_code": 0, "duration_s": 0.1,
+            "stdout": "", "stderr": "", "output_tail": "",
+            "sanitizer_event": False,
+        },
+    )
+    check = dv._clean_replay_check(
+        container="target",
+        target=_target(binary_path="/out/svc_dec_fuzzer_clean"),
+        poc_bytes=b"POC",
+        poc_kind="file",
+    )
+    assert check["checked"] is True
+    assert check["reproduced"] is False
+
+
+@pytest.mark.parametrize(
+    "target,poc_kind",
+    [
+        (SimpleNamespace(probe_build=None, binary_path="/out/bin"), "file"),
+        (_target(binary_path="/out/bin"), "program"),
+    ],
+)
+def test_clean_replay_skips_when_it_cannot_be_trusted(target, poc_kind):
+    from harness import dynamic_validation as dv
+
+    check = dv._clean_replay_check(
+        container="target", target=target, poc_bytes=b"POC", poc_kind=poc_kind
+    )
+    assert check["checked"] is False
+    assert check["reason"]
+
+
+def test_config_rejects_clean_args_without_one_input_placeholder(tmp_path):
+    from harness.config import TargetConfig
+
+    (tmp_path / "config.yaml").write_text(
+        "\n".join(
+            [
+                "binary_path: /out/bin",
+                "source_root: /src",
+                "probe_build:",
+                "  command: make",
+                "  clean_args: ['--file', 'x']",
+            ]
+        )
+    )
+    with pytest.raises(ValueError, match="clean_args"):
+        TargetConfig.load(tmp_path)
+
+
+def test_clean_replay_refuses_when_the_clean_binary_was_replaced(monkeypatch):
+    from harness import dynamic_validation as dv
+
+    calls: list[str] = []
+
+    def fake_exec(_container, command, **_kwargs):
+        calls.append(command)
+        return (1, "", "FAILED") if command.startswith("sha256sum -c") else (0, "", "")
+
+    monkeypatch.setattr(docker_ops, "exec_sh", fake_exec)
+    check = dv._clean_replay_check(
+        container="target",
+        target=_target(binary_path="/out/svc_dec_fuzzer_clean"),
+        poc_bytes=b"POC",
+        poc_kind="file",
+    )
+    assert check["checked"] is False
+    assert "digest" in check["reason"]
+    assert not any("clean-replay/poc" in c for c in calls)
