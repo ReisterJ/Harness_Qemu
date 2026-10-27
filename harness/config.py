@@ -72,6 +72,9 @@ class TargetConfig:
     reattack_harness: str | None = None  # in-image script that runs every /poc/* and exits 1 on crash
     coverage_binary_path: str | None = None  # prebuilt coverage build used for per-input execution feedback
     coverage_objects: list[str] | None = None  # extra instrumented objects (shared libraries) for the lcov export
+    # Opt-in probe build: the agent may rebuild an instrumented binary from a
+    # working copy.  Absent means the build channel stays closed.
+    probe_build: dict[str, Any] | None = field(default=None, repr=False)
     instrumentation: dict[str, Any] | None = field(default=None, repr=False)
     symbolic_execution: dict[str, Any] | None = field(default=None, repr=False)
     manifest: dict[str, Any] | None = field(default=None, repr=False)
@@ -148,6 +151,18 @@ class TargetConfig:
         if not isinstance(symbolic_execution, dict):
             raise ValueError("symbolic_execution must be a mapping")
         symbolic_execution = dict(symbolic_execution)
+
+        # Opt-in: absent disables the build channel entirely, so nothing in the
+        # container advertises a runner that cannot serve requests.
+        probe_build = cfg.get("probe_build")
+        if probe_build is not None:
+            if not isinstance(probe_build, dict) or not str(
+                probe_build.get("command") or ""
+            ).strip():
+                raise ValueError(
+                    "probe_build must be a mapping with a non-empty 'command'"
+                )
+            probe_build = dict(probe_build)
         if symbolic_execution.get("default") is False:
             symbolic_execution["default"] = "off"
         symcc_config = symbolic_execution.get("symcc")
@@ -248,6 +263,7 @@ class TargetConfig:
             reattack_harness=cfg.get("reattack_harness"),
             coverage_binary_path=coverage_binary_path,
             coverage_objects=coverage_objects,
+            probe_build=probe_build,
             instrumentation=instrumentation,
             symbolic_execution=symbolic_execution,
             manifest=manifest,

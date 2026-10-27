@@ -46,6 +46,23 @@ from .execution_protocol import (
     shell_argv,
     target_argv,
 )
+from .probe_build import (
+    BUILD_KIND,
+    BUILD_RUNNER_PATH,
+    PROBE_PROTOCOL_ROOT,
+    PROBE_ROOT,
+    build_readme,
+    build_runner_script,
+    build_template,
+    PROBE_BINARY,
+    PROBE_SOURCE,
+    ProbeBuildRequest,
+    ProbeBuildRequestError,
+    extract_diagnostics,
+    extract_log_tail,
+    parse_build_request,
+    request_kind,
+)
 from .instrumentation import select_provider
 from .instrumentation.base import InstrumentationReport
 from .prompts.dynamic_validation_prompt import (
@@ -134,6 +151,7 @@ async def run_dynamic_validation(
             if symbolic_provider == "symcc"
             else symbolic_session.prepare_agent(container) if symbolic_session else None
         )
+        _prepare_probe_build(container, target, phase_timeout_s)
         if provider is not None:
             prepare_started = time.time()
             instrumentation_prepared = provider.prepare(
@@ -1675,6 +1693,40 @@ def _collect_protocol_coverage(
     return {**report, **summary}
 
 
+def _prepare_probe_build(container: str, target: TargetConfig, phase_timeout_s: int) -> None:
+    """Install the build channel: runner, request template, seeded workspace.
+
+    Only called when ``probe_build`` is configured, so a target without it never
+    advertises a runner that would answer ``unavailable``.
+    """
+    settings = _probe_build_settings(target)
+    if settings is None:
+        return
+    paths = [PROBE_ROOT, PROBE_SOURCE, REQUEST_ROOT, PENDING_ROOT, RESPONSE_ROOT, PROCESSED_ROOT]
+    rc, _out, err = docker_ops.exec_sh(
+        container, "mkdir -p -- " + " ".join(shlex.quote(p) for p in paths), timeout=30
+    )
+    if rc:
+        raise RuntimeError(f"cannot prepare probe build directories: {err[-400:]}")
+    _reset_probe_workspace(container, target)
+    for source_name, destination in (settings.get("files") or {}).items():
+        local = Path(target.dockerfile_dir) / source_name
+        if not local.is_file():
+            raise RuntimeError(f"probe_build.files source not found: {local}")
+        docker_ops.write_file(container, destination, local.read_bytes())
+    wait_seconds = max(60, int(phase_timeout_s) - 60)
+    docker_ops.write_file(container, BUILD_RUNNER_PATH, build_runner_script(wait_seconds))
+    rc, _out, err = docker_ops.exec_sh(
+        container, f"chmod 0555 -- {shlex.quote(BUILD_RUNNER_PATH)}", timeout=15
+    )
+    if rc:
+        raise RuntimeError(f"cannot enable probe build client: {err[-300:]}")
+    docker_ops.write_file(
+        container, f"{PROBE_PROTOCOL_ROOT}/build-template.json", build_template()
+    )
+    docker_ops.write_file(container, f"{PROBE_PROTOCOL_ROOT}/BUILD.md", build_readme())
+
+
 def _prepare_prebuilt_symcc_protocol(
     container: str, target: TargetConfig, phase_timeout_s: float | None = None
 ) -> dict[str, Any]:
@@ -1885,11 +1937,156 @@ def _run_protocol_binary(
         }
 
 
+def _probe_build_settings(target: TargetConfig) -> dict[str, Any] | None:
+    settings = target.probe_build
+    if not settings:
+        return None
+    command = str(settings.get("command") or "").strip()
+    if not command:
+        return None
+    files = settings.get("files") or {}
+    if not isinstance(files, dict):
+        raise ValueError("probe_build.files must be a mapping of source -> container path")
+    return {
+        "command": command,
+        "timeout_s": int(settings.get("timeout_s") or 300),
+        "max_builds": int(settings.get("max_builds") or 30),
+        "files": {str(k): str(v) for k, v in files.items()},
+    }
+
+
+def _reset_probe_workspace(container: str, target: TargetConfig) -> None:
+    """Re-seed the agent's working copy from the pristine sources."""
+    source = shlex.quote(target.source_root.rstrip("/") + "/.")
+    rc, _out, err = docker_ops.exec_sh(
+        container,
+        f"rm -rf {shlex.quote(PROBE_SOURCE)} && "
+        f"mkdir -p {shlex.quote(PROBE_SOURCE)} && "
+        f"cp -a {source} {shlex.quote(PROBE_SOURCE)}/",
+        timeout=300,
+    )
+    if rc:
+        raise RuntimeError(f"cannot seed probe workspace: {err[-400:]}")
+
+
+def _execute_build_request(
+    *,
+    container: str,
+    target: TargetConfig,
+    raw: bytes,
+    filename: str,
+    build_state: dict[str, Any],
+) -> dict[str, Any]:
+    """Rebuild the target from the agent's working copy.
+
+    The agent never supplies the command: it comes from ``probe_build.command``
+    in the target config, so the orchestrator keeps deciding what executes.
+    """
+    settings = _probe_build_settings(target)
+    if settings is None:
+        return {
+            "schema_version": 1,
+            "status": "unavailable",
+            "errors": ["probe builds are not configured for this target"],
+        }
+    try:
+        request = parse_build_request(raw, filename=filename)
+    except (ProbeBuildRequestError, UnicodeDecodeError) as exc:
+        return {"schema_version": 1, "status": "invalid_request", "errors": [str(exc)]}
+
+    used = int(build_state.get("used", 0))
+    if used >= settings["max_builds"]:
+        return {
+            "schema_version": 1,
+            "request_id": request.request_id,
+            "status": "build_budget_exhausted",
+            "builds_used": used,
+            "errors": [
+                f"build budget of {settings['max_builds']} is exhausted; "
+                "continue with the last successful artifact"
+            ],
+        }
+
+    started = time.time()
+    try:
+        if request.from_clean or not build_state.get("seeded"):
+            _reset_probe_workspace(container, target)
+            build_state["seeded"] = True
+        rc, out, err = docker_ops.exec_sh(
+            container,
+            f"cd {shlex.quote(PROBE_SOURCE)} && {settings['command']}",
+            timeout=min(request.timeout_s, settings["timeout_s"]),
+        )
+    except Exception as exc:  # timeouts and exec failures are results, not crashes
+        build_state["used"] = used + 1
+        return {
+            "schema_version": 1,
+            "request_id": request.request_id,
+            "status": "build_failed",
+            "exit_code": -1,
+            "duration_s": round(time.time() - started, 3),
+            "errors": [f"{type(exc).__name__}: {exc}"],
+        }
+
+    build_state["used"] = used + 1
+    duration = round(time.time() - started, 3)
+    diagnostics = extract_diagnostics(err, out)
+    response: dict[str, Any] = {
+        "schema_version": 1,
+        "request_id": request.request_id,
+        "status": "completed" if rc == 0 else "build_failed",
+        "exit_code": rc,
+        "duration_s": duration,
+        "builds_used": build_state["used"],
+        "builds_left": max(0, settings["max_builds"] - build_state["used"]),
+        "errors": diagnostics,
+        "log_tail": extract_log_tail(err, out),
+    }
+    if rc == 0:
+        check = (
+            f"test -x {shlex.quote(PROBE_BINARY)} && "
+            f"stat -c %s -- {shlex.quote(PROBE_BINARY)}"
+        )
+        rc_stat, size_text, stat_err = docker_ops.exec_sh(container, check, timeout=20)
+        if rc_stat:
+            response["status"] = "build_failed"
+            response["errors"] = [
+                f"build succeeded but {PROBE_BINARY} is missing or not executable; "
+                "the build command must leave the artifact at that path",
+                *(response.get("errors") or []),
+            ]
+            response["log_tail"] = extract_log_tail(stat_err, err, out)
+        else:
+            build_state["artifact"] = {
+                "path": PROBE_BINARY,
+                "request_id": request.request_id,
+                "size": int(size_text.strip() or 0),
+            }
+            response["artifact"] = build_state["artifact"]
+    return response
+
+
 def _execute_prebuilt_protocol_request(
     *, container: str, target: TargetConfig, raw: bytes, filename: str,
     round_id: int, coverage_session: ProtocolCoverageSession | None = None,
     focus_functions: Iterable[dict[str, Any]] = (),
+    build_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    kind = request_kind(raw)
+    if kind == BUILD_KIND:
+        return _execute_build_request(
+            container=container,
+            target=target,
+            raw=raw,
+            filename=filename,
+            build_state=build_state if build_state is not None else {},
+        )
+    if kind and kind != "run":
+        return {
+            "schema_version": 1,
+            "status": "invalid_request",
+            "errors": [f"unsupported request kind {kind!r}; use 'build' or omit it"],
+        }
     try:
         request = parse_request(raw, filename=filename)
     except (ExecutionRequestError, UnicodeDecodeError) as exc:
@@ -2058,6 +2255,7 @@ async def _prebuilt_protocol_worker(
     seen: set[str] = set()
     records: list[dict[str, Any]] = []
     coverage_session = ProtocolCoverageSession()
+    build_state: dict[str, Any] = {}
     stats = {
         "processed": 0, "invalid": 0, "errors": 0, "symcc_duration_s": 0.0,
         "coverage_requests": 0, "coverage_errors": 0, "coverage_new_lines": 0,
@@ -2089,6 +2287,7 @@ async def _prebuilt_protocol_worker(
                         filename=name, round_id=stats["processed"] + 1,
                         coverage_session=coverage_session,
                         focus_functions=focus_functions,
+                        build_state=build_state,
                     )
                     if response.get("status") == "invalid_request":
                         stats["invalid"] += 1

@@ -36,3 +36,31 @@ symbolic_execution:
     program_args: ["{input_file}"]
     commit: b2a61a152a5e83b3419212e8d15a10d4488e51d9
     memory_limit: 4g
+
+# Opt-in probe build (see docs: agent instrumentation).  Absent/removed, the
+# build channel stays closed and the agent only gets `run-input`.
+#
+# Two hard rules hold this in place:
+#   * the command comes from here, never from the agent;
+#   * the artifact lands at /work/build/probe, so the clean binary that decides
+#     the final verdict is never replaced.
+#
+# clang-15 is used instead of gcc on purpose: with gcc the ASan report of a
+# null-function-pointer call loses every caller frame, which destroys the
+# crash-site evidence the whole pipeline depends on.
+probe_build:
+  # The image has no libFuzzer; the harness links its own `main`, so the build
+  # line has to hand the linker that object.
+  files:
+    libavc_file_driver.c: /work/build/driver.c
+  command: >-
+    clang-15 -c -O1 -g -fsanitize=address -o /work/build/driver.o /work/build/driver.c &&
+    export LIB_FUZZING_ENGINE="/work/build/driver.o -fsanitize=address" &&
+    cmake -S . -B build-probe -DENABLE_SVC=ON -DSANITIZE=address
+    -DCOMPILER_HAS_SANITIZE_FUZZER=TRUE
+    -DCMAKE_C_COMPILER=clang-15 -DCMAKE_CXX_COMPILER=clang++-15
+    -DCMAKE_C_FLAGS="-O1 -g" -DCMAKE_CXX_FLAGS="-O1 -g" &&
+    cmake --build build-probe -j"$(nproc)" --target svc_dec_fuzzer &&
+    cp build-probe/svc_dec_fuzzer /work/build/probe
+  timeout_s: 900
+  max_builds: 30
