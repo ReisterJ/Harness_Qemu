@@ -61,6 +61,23 @@ emits a non-empty PoC artifact: `CrashArtifact` for sanitizer/crash targets or
 `LogicArtifact` for targets whose oracle is a semantic mismatch. Static
 candidates never enter `found_bugs.jsonl`; only a PoC with `<dup_check>` does.
 
+Targets that opt into `probe_build` in `config.yaml` get a build channel on top
+of this. Before the hunt starts, a short instrumentation session reads the
+static report and inserts `VPP_*` observation statements into a working copy of
+the C sources, then rebuilds until the compiler is happy. During the hunt the
+agent can keep editing that copy and rebuild it through the same protocol, then
+run its own binary and read back a bounded trace of the checkpoints it placed.
+This is the harness's substitute for a coverage/SymCC pass: the agent chooses
+what to observe, and the trace tells it what the runtime state actually was.
+
+Three properties keep the channel honest. The build line comes from the target
+config, never from the agent, so the orchestrator still decides what executes.
+The working copy starts from a snapshot taken before the agent sees it, so every
+edit is recoverable and reported as a `source_changes` diff. And a submitted PoC
+is replayed against the untouched binary before it can be `validated` — a crash
+that only exists in an edited build is reported as `false_positive` instead of
+consuming a grade. Builds are bounded by `probe_build.max_builds`.
+
 **Grade.** A separate agent in a fresh container re-runs the PoC. Crash targets
 are checked for a real project sanitizer/crash signal; `logic` targets are
 checked for a reproducible, input-controlled semantic mismatch and are not

@@ -64,6 +64,7 @@ from .probe_build import (
     PROBE_DIFFS,
     PROBE_PRISTINE,
     PROBE_SOURCE,
+    PROBE_SUMMARY,
     ProbeBuildRequest,
     ProbeBuildRequestError,
     extract_diagnostics,
@@ -74,6 +75,7 @@ from .probe_build import (
 )
 from .instrumentation import select_provider
 from .instrumentation.base import InstrumentationReport
+from .prompts.probe_instrumentation_prompt import build_probe_instrumentation_prompt
 from .prompts.dynamic_validation_prompt import (
     build_dynamic_validation_prompt,
     build_poc_generation_prompt,
@@ -161,6 +163,23 @@ async def run_dynamic_validation(
             else symbolic_session.prepare_agent(container) if symbolic_session else None
         )
         _prepare_probe_build(container, target, phase_timeout_s)
+        probe_build_state: dict[str, Any] | None = None
+        probe_instrumentation: dict[str, Any] | None = None
+        if _probe_build_settings(target) is not None:
+            probe_build_state = {"seeded": True}
+            prepare_probe_started = time.time()
+            probe_instrumentation = await _probe_instrumentation_pass(
+                target=target,
+                candidate=candidate,
+                container=container,
+                model=model,
+                system_prompt=system_prompt,
+                transcript_path=transcript_path,
+                progress_prefix=progress_prefix,
+                build_state=probe_build_state,
+                phase_timeout_s=phase_timeout_s,
+            )
+            timings["probe_instrumentation"] = time.time() - prepare_probe_started
         if provider is not None:
             prepare_started = time.time()
             instrumentation_prepared = provider.prepare(
@@ -185,6 +204,11 @@ async def run_dynamic_validation(
             }
         else:
             instrumentation_context = None
+        if probe_instrumentation is not None:
+            instrumentation_context = {
+                **(instrumentation_context or {}),
+                "probe_build": probe_instrumentation,
+            }
         started = time.time()
         codex_backend = agent_backend() == "codex"
         if symbolic_provider == "symcc":
@@ -221,6 +245,7 @@ async def run_dynamic_validation(
                 result_path=symbolic_execution_result_path,
                 phase_timeout_s=phase_timeout_s,
                 focus_functions=focus_functions,
+                build_state=probe_build_state,
             )
             timings.update(protocol_timings)
         else:
@@ -257,6 +282,7 @@ async def run_dynamic_validation(
                 result_path=symbolic_execution_result_path,
                 phase_timeout_s=phase_timeout_s,
                 focus_functions=focus_functions,
+                build_state=probe_build_state,
             )
             timings.update(protocol_timings)
         timings["dynamic_agent_tool_calls"] = float(result.tool_call_count)
@@ -1768,6 +1794,104 @@ def _prepare_probe_build(container: str, target: TargetConfig, phase_timeout_s: 
     docker_ops.write_file(container, f"{PROBE_PROTOCOL_ROOT}/BUILD.md", build_readme())
 
 
+def _instrumentation_transcript_path(transcript_path: str | None) -> str | None:
+    """Keep the instrumentation pass out of the hunt's transcript."""
+    if not transcript_path:
+        return None
+    path = Path(transcript_path)
+    return str(path.with_name(f"{path.stem}.instrument{path.suffix}"))
+
+
+async def _probe_instrumentation_pass(
+    *,
+    target: TargetConfig,
+    candidate: StaticFinding,
+    container: str,
+    model: str,
+    system_prompt: str | None,
+    transcript_path: str | None,
+    progress_prefix: str | None,
+    build_state: dict[str, Any],
+    phase_timeout_s: float | None,
+) -> dict[str, Any]:
+    """Insert observation points into the sources before the hunt starts.
+
+    Runs as a separate, short session: it uses the same build channel the hunt
+    will use, so the working copy it leaves behind is one the hunt can rebuild.
+    A failure here is not fatal -- the channel stays open and the hunt can place
+    its own probes -- so the result is reported, never raised.
+    """
+    settings = _probe_build_settings(target)
+    if settings is None:
+        return {"status": "not_configured"}
+    turns = int(settings.get("instrument_turns") or 60)
+    timeout_s = settings.get("instrument_timeout_s")
+    budget = float(timeout_s) if timeout_s else (
+        min(900.0, phase_timeout_s / 4) if phase_timeout_s else 900.0
+    )
+    prompt = build_probe_instrumentation_prompt(
+        candidate=candidate,
+        source_root=target.source_root,
+        binary_path=target.binary_path,
+        max_builds=settings["max_builds"],
+    )
+    stop = asyncio.Event()
+    started = time.time()
+    worker = asyncio.create_task(_prebuilt_protocol_worker(
+        container=container,
+        target=target,
+        stop=stop,
+        result_path=None,
+        build_state=build_state,
+    ))
+    try:
+        result = await run_agent(
+            prompt=prompt,
+            max_turns=turns,
+            model=model,
+            container=container,
+            transcript_path=_instrumentation_transcript_path(transcript_path),
+            progress_prefix=(progress_prefix or "[find]") + ":instrument",
+            system_prompt=system_prompt,
+            tools=["Read", "Write", "Bash"],
+            phase_timeout_s=budget,
+            idle_timeout_s=budget,
+        )
+    finally:
+        stop.set()
+        try:
+            await asyncio.wait_for(worker, timeout=15)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            worker.cancel()
+            try:
+                await worker
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    builds = int(build_state.get("used") or 0)
+    artifact = build_state.get("artifact") or {}
+    summary_exists = docker_ops.exec_sh(
+        container, f"test -s {shlex.quote(PROBE_SUMMARY)}", timeout=20
+    )[0] == 0
+    if artifact.get("path") and builds:
+        status = "ready"
+    elif builds:
+        status = "build_failed"
+    else:
+        status = "no_build"
+    return {
+        "status": status,
+        "agent_error": result.error or "",
+        "builds_used": builds,
+        "builds_left": max(0, settings["max_builds"] - builds),
+        "changed_files": list(build_state.get("changed_files") or []),
+        "artifact": artifact.get("path") or "",
+        "summary_written": summary_exists,
+        "duration_s": round(time.time() - started, 3),
+        "turns_used": int(result.tool_call_count),
+    }
+
+
 def _prepare_prebuilt_symcc_protocol(
     container: str, target: TargetConfig, phase_timeout_s: float | None = None
 ) -> dict[str, Any]:
@@ -1995,6 +2119,8 @@ def _probe_build_settings(target: TargetConfig) -> dict[str, Any] | None:
         "files": {str(k): str(v) for k, v in files.items()},
         "clean_args": tuple(settings.get("clean_args") or ("{input_file}",)),
         "clean_timeout_s": int(settings.get("clean_timeout_s") or 60),
+        "instrument_turns": int(settings.get("instrument_turns") or 60),
+        "instrument_timeout_s": int(settings.get("instrument_timeout_s") or 0),
     }
 
 
@@ -2510,13 +2636,13 @@ async def _prebuilt_protocol_worker(
     *, container: str, target: TargetConfig, stop: asyncio.Event,
     result_path: str | None,
     focus_functions: Iterable[dict[str, Any]] = (),
+    build_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     seen: set[str] = set()
     records: list[dict[str, Any]] = []
     coverage_session = ProtocolCoverageSession()
-    build_state: dict[str, Any] = {
-        "seeded": _probe_build_settings(target) is not None,
-    }
+    if build_state is None:
+        build_state = {"seeded": _probe_build_settings(target) is not None}
     stats = {
         "processed": 0, "invalid": 0, "errors": 0, "symcc_duration_s": 0.0,
         "coverage_requests": 0, "coverage_errors": 0, "coverage_new_lines": 0,
@@ -2633,12 +2759,13 @@ async def _run_protocol_agent(
     result_path: str | None,
     phase_timeout_s: float | None = None,
     focus_functions: Iterable[dict[str, Any]] = (),
+    build_state: dict[str, Any] | None = None,
 ) -> tuple[AgentResult, dict[str, float], dict[str, Any]]:
     started = time.time()
     stop = asyncio.Event()
     worker = asyncio.create_task(_prebuilt_protocol_worker(
         container=container, target=target, stop=stop, result_path=result_path,
-        focus_functions=focus_functions,
+        focus_functions=focus_functions, build_state=build_state,
     ))
     try:
         result = await run_agent(

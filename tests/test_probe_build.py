@@ -472,3 +472,93 @@ def test_clean_replay_refuses_when_the_clean_binary_was_replaced(monkeypatch):
     assert check["checked"] is False
     assert "digest" in check["reason"]
     assert not any("clean-replay/poc" in c for c in calls)
+
+
+def _candidate():
+    from harness.artifacts import StaticFinding
+
+    return StaticFinding(
+        candidate_id="c 1/bad id",
+        bug_class="null-deref",
+        location="decoder/svc/isvcd_process_epslice.c:1908",
+        static_call_chain="parse -> predict",
+        entry_points="slice parsing",
+        attacker_controlled_data="bitstream",
+        reachability_evidence="-",
+        required_conditions="i4_res_id == -1",
+        root_cause="fn pointer read before init",
+        verification_plan="-",
+        confidence=0.6,
+    )
+
+
+def test_instrumentation_prompt_names_the_contract_and_the_site():
+    from harness.prompts.probe_instrumentation_prompt import (
+        build_probe_instrumentation_prompt,
+    )
+
+    prompt = build_probe_instrumentation_prompt(
+        candidate=_candidate(),
+        source_root="/src/libavc",
+        binary_path="/out/svc_dec_fuzzer_clean",
+        max_builds=7,
+    )
+    assert "Do not change behaviour" in prompt
+    assert "VPP_I(" in prompt and "vpp_probe.h" in prompt
+    assert "/work/validation/run-build" in prompt
+    assert "never `printf`, never `malloc`" in prompt
+    assert "7 builds" in prompt
+    assert "/out/svc_dec_fuzzer_clean" in prompt
+    assert "i4_res_id == -1" in prompt
+    # the candidate id is sanitized before it lands in the prompt
+    assert "c_1_bad_id" in prompt
+
+
+def test_instrumentation_transcript_does_not_overwrite_the_hunt():
+    from harness.dynamic_validation import _instrumentation_transcript_path
+
+    assert _instrumentation_transcript_path(None) is None
+    assert (
+        _instrumentation_transcript_path("/r/run_000/find_transcript.jsonl")
+        == "/r/run_000/find_transcript.instrument.jsonl"
+    )
+
+
+def test_instrumentation_pass_is_skipped_without_a_build_channel():
+    import asyncio
+    from types import SimpleNamespace as NS
+
+    from harness import dynamic_validation as dv
+
+    summary = asyncio.run(
+        dv._probe_instrumentation_pass(
+            target=NS(probe_build=None),
+            candidate=_candidate(),
+            container="target",
+            model="m",
+            system_prompt=None,
+            transcript_path=None,
+            progress_prefix=None,
+            build_state={},
+            phase_timeout_s=None,
+        )
+    )
+    assert summary == {"status": "not_configured"}
+
+
+def test_config_rejects_a_non_positive_instrument_turn_budget(tmp_path):
+    from harness.config import TargetConfig
+
+    (tmp_path / "config.yaml").write_text(
+        "\n".join(
+            [
+                "binary_path: /out/bin",
+                "source_root: /src",
+                "probe_build:",
+                "  command: make",
+                "  instrument_turns: 0",
+            ]
+        )
+    )
+    with pytest.raises(ValueError, match="instrument_turns"):
+        TargetConfig.load(tmp_path)

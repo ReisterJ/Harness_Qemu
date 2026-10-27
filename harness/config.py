@@ -177,6 +177,12 @@ class TargetConfig:
                     "containing exactly one {input_file} placeholder"
                 )
             probe_build["clean_args"] = list(clean_args)
+            for key in ("instrument_turns", "instrument_timeout_s"):
+                value = probe_build.get(key)
+                if value is not None and (
+                    not isinstance(value, int) or isinstance(value, bool) or value < 1
+                ):
+                    raise ValueError(f"probe_build.{key} must be a positive integer")
         if symbolic_execution.get("default") is False:
             symbolic_execution["default"] = "off"
         symcc_config = symbolic_execution.get("symcc")
