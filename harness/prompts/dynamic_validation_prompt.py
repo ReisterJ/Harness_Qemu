@@ -7,6 +7,13 @@ import json
 import re
 
 from ..artifacts import StaticFinding
+from ..probe_build import (
+    BUILD_RUNNER_PATH,
+    PROBE_PROTOCOL_ROOT,
+    PROBE_RUNNER_PATH,
+    PROBE_SOURCE,
+    PROBE_SUMMARY,
+)
 from .budget_commitment import budget_commitment_section, phase_budget_phrase
 from .find_prompt import build_find_prompt
 from .untrusted import make_nonce, untrusted_block
@@ -841,13 +848,51 @@ Provider context (informational only; the host has already run the provider):
 """
 
 
+def _probe_build_section(probe: dict) -> str:
+    """Describe the build-time instrumentation the harness already applied."""
+    status = str(probe.get("status") or "")
+    if status == "ready":
+        return f"""
+
+## Runtime observation
+
+The sources at `{PROBE_SOURCE}` already carry observation points chosen from
+the static report; `{PROBE_SUMMARY}` lists them. Rebuild with
+`{BUILD_RUNNER_PATH}`, run an input with `{PROBE_RUNNER_PATH}`, and read back
+which checkpoints were reached and what values they carried. When the trace
+does not answer the question you are asking, add your own probes and rebuild --
+that is what the channel is for. Builds left: {probe.get("builds_left", "?")}.
+
+A trace is evidence about runtime state, not about the bug: reaching every
+checkpoint still does not prove the crash. The clean binary remains the only
+oracle.
+"""
+    if status in {"no_build", "build_failed"}:
+        return f"""
+
+## Runtime observation
+
+The instrumentation pass did not leave a usable build, so `{PROBE_SOURCE}` is
+uninstrumented. The channel is still open: insert your own observation
+statements (see `{PROBE_PROTOCOL_ROOT}/PROBES.md`), rebuild with
+`{BUILD_RUNNER_PATH}`, and run the result with `{PROBE_RUNNER_PATH}`.
+"""
+    return ""
+
+
 def _instrumentation_section(context: dict | None) -> str:
     if not context:
         return ""
+    probe = context.get("probe_build")
+    probe_section = _probe_build_section(probe) if isinstance(probe, dict) else ""
+    remaining = {k: v for k, v in context.items() if k != "probe_build"}
+    if not remaining:
+        return probe_section
+    context = remaining
     payload = json.dumps(context, indent=2, ensure_ascii=False, sort_keys=True)
     status = context.get("status")
     if status in {"unavailable", "prepare_failed", "disabled"}:
-        return f"""
+        return probe_section + f"""
 
 ## Optional instrumentation
 
@@ -859,7 +904,7 @@ status is:
 {payload}
 ```
 """
-    return f"""
+    return probe_section + f"""
 
 ## Optional instrumentation provider
 

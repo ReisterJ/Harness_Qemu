@@ -562,3 +562,25 @@ def test_config_rejects_a_non_positive_instrument_turn_budget(tmp_path):
     )
     with pytest.raises(ValueError, match="instrument_turns"):
         TargetConfig.load(tmp_path)
+
+
+def test_dynamic_prompt_tells_the_hunt_the_sources_are_instrumented():
+    from harness.prompts.dynamic_validation_prompt import _instrumentation_section
+
+    text = _instrumentation_section(
+        {"provider": "llvm", "status": "unavailable",
+         "probe_build": {"status": "ready", "builds_left": 3}}
+    )
+    assert "already carry observation points" in text
+    assert "Builds left: 3" in text
+    assert "run-probe" in text
+    assert "only\noracle" in text or "only oracle" in text
+
+
+def test_dynamic_prompt_says_the_channel_is_still_open_after_a_failed_pass():
+    from harness.prompts.dynamic_validation_prompt import _instrumentation_section
+
+    text = _instrumentation_section({"probe_build": {"status": "no_build"}})
+    assert "uninstrumented" in text
+    assert "channel is still open" in text
+    assert "Optional instrumentation" not in text
