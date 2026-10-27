@@ -297,9 +297,12 @@ unrecoverable.  Every successful build also writes a diff against it to
 `{PROBE_DIFFS}/build_<n>.diff`, and the response reports `source_changes` with
 the files you touched.
 
-The response carries `exit_code`, `duration_s`, `errors` (compiler error lines,
-deduplicated, up to {MAX_ERROR_ENTRIES}), and `log_tail`.  A failed build is a
-normal result: read `errors`, fix, and submit a new request id.
+The working copy is already seeded when you start, so edits you make before
+your first build survive it.  The response carries `exit_code`, `duration_s`,
+`errors` (compiler error lines, deduplicated, up to {MAX_ERROR_ENTRIES}),
+`log_tail`, and `workspace_reset` -- true means the build started from a fresh
+copy and any edits you had made are gone.  A failed build is a normal result:
+read `errors`, fix, and submit a new request id.
 
 A crash in your build is a hypothesis, not a finding: the submitted PoC is
 replayed against the clean binary before it can be accepted, and a crash that

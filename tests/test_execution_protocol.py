@@ -229,7 +229,7 @@ def test_symcc_protocol_preflights_binaries_and_installs_runner(monkeypatch):
 def test_prebuilt_symcc_agent_forwards_phase_timeout_and_no_deadline(monkeypatch):
     """The symcc agent must use the caller's watchdog budget, not a constant."""
     from harness.agent import AgentResult
-    from harness.dynamic_validation import _run_prebuilt_symcc_agent
+    from harness.dynamic_validation import _run_protocol_agent
 
     message = "<dynamic_status>iteration_exhausted</dynamic_status>"
 
@@ -253,7 +253,7 @@ def test_prebuilt_symcc_agent_forwards_phase_timeout_and_no_deadline(monkeypatch
     monkeypatch.setattr("harness.dynamic_validation.run_agent", fake_agent)
 
     target = _target()
-    asyncio.run(_run_prebuilt_symcc_agent(
+    asyncio.run(_run_protocol_agent(
         prompt="p", target=target, container="c", model="m", max_turns=1,
         system_prompt=None, max_resume_attempts=1, transcript_path=None,
         progress_prefix=None, result_path=None, phase_timeout_s=7200.0,
@@ -262,7 +262,7 @@ def test_prebuilt_symcc_agent_forwards_phase_timeout_and_no_deadline(monkeypatch
     assert captured["idle_timeout_s"] == 7200.0
 
     captured.clear()
-    asyncio.run(_run_prebuilt_symcc_agent(
+    asyncio.run(_run_protocol_agent(
         prompt="p", target=target, container="c", model="m", max_turns=1,
         system_prompt=None, max_resume_attempts=1, transcript_path=None,
         progress_prefix=None, result_path=None,

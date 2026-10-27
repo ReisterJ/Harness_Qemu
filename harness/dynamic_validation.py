@@ -208,7 +208,7 @@ async def run_dynamic_validation(
                 goal_tracking=codex_backend,
                 budget_commitment=codex_backend and codex_budget_commitment(),
             )
-            result, protocol_timings, symbolic_result = await _run_prebuilt_symcc_agent(
+            result, protocol_timings, symbolic_result = await _run_protocol_agent(
                 prompt=prompt,
                 target=target,
                 container=container,
@@ -244,20 +244,21 @@ async def run_dynamic_validation(
                 goal_tracking=codex_backend,
                 budget_commitment=codex_backend and codex_budget_commitment(),
             )
-            result = await run_agent(
+            result, protocol_timings, _ = await _run_protocol_agent(
                 prompt=prompt,
-                max_turns=max_turns,
-                model=model,
+                target=target,
                 container=container,
-                transcript_path=transcript_path,
-                progress_prefix=progress_prefix,
+                model=model,
+                max_turns=max_turns,
                 system_prompt=system_prompt,
                 max_resume_attempts=max_resume_attempts,
-                tools=["Read", "Write", "Bash"],
+                transcript_path=transcript_path,
+                progress_prefix=progress_prefix,
+                result_path=symbolic_execution_result_path,
                 phase_timeout_s=phase_timeout_s,
-                idle_timeout_s=phase_timeout_s,
+                focus_functions=focus_functions,
             )
-            timings["dynamic_validation"] = time.time() - started
+            timings.update(protocol_timings)
         timings["dynamic_agent_tool_calls"] = float(result.tool_call_count)
         timings["dynamic_agent_messages"] = float(result.assistant_message_count)
         if symbolic_session is not None:
@@ -1739,7 +1740,7 @@ def _prepare_probe_build(container: str, target: TargetConfig, phase_timeout_s: 
     )
     if rc:
         raise RuntimeError(f"cannot prepare probe build directories: {err[-400:]}")
-    _reset_probe_workspace(container, target)
+    _reset_probe_workspace(container, target, use_snapshot=False)
     _snapshot_probe_pristine(container, target)
     for source_name, destination in (settings.get("files") or {}).items():
         local = Path(target.dockerfile_dir) / source_name
@@ -2023,13 +2024,19 @@ def _snapshot_probe_pristine(container: str, target: TargetConfig) -> None:
         raise RuntimeError(f"cannot snapshot probe sources: {err[-400:]}")
 
 
-def _reset_probe_workspace(container: str, target: TargetConfig) -> None:
+def _reset_probe_workspace(
+    container: str, target: TargetConfig, *, use_snapshot: bool = True
+) -> None:
     """Re-seed the agent's working copy from the pristine snapshot.
 
     The snapshot is taken once, before the agent sees the working copy, so a
-    reset never depends on the state of ``source_root`` at reset time.
+    reset never depends on the state of ``source_root`` at reset time.  Prepare
+    passes ``use_snapshot=False``: it is about to take a fresh snapshot and must
+    start from the sources the image shipped.
     """
-    if docker_ops.exec_sh(container, f"test -d {shlex.quote(PROBE_PRISTINE)}", timeout=15)[0] == 0:
+    if use_snapshot and docker_ops.exec_sh(
+        container, f"test -d {shlex.quote(PROBE_PRISTINE)}", timeout=15
+    )[0] == 0:
         seed = shlex.quote(PROBE_PRISTINE.rstrip("/") + "/.")
     else:
         seed = shlex.quote(target.source_root.rstrip("/") + "/.")
@@ -2242,7 +2249,8 @@ def _execute_build_request(
 
     started = time.time()
     try:
-        if request.from_clean or not build_state.get("seeded"):
+        reset = bool(request.from_clean or not build_state.get("seeded"))
+        if reset:
             _reset_probe_workspace(container, target)
             build_state["seeded"] = True
         rc, out, err = docker_ops.exec_sh(
@@ -2274,6 +2282,7 @@ def _execute_build_request(
         "builds_left": max(0, settings["max_builds"] - build_state["used"]),
         "errors": diagnostics,
         "log_tail": extract_log_tail(err, out),
+        "workspace_reset": reset,
     }
     if rc == 0:
         check = (
@@ -2505,7 +2514,9 @@ async def _prebuilt_protocol_worker(
     seen: set[str] = set()
     records: list[dict[str, Any]] = []
     coverage_session = ProtocolCoverageSession()
-    build_state: dict[str, Any] = {}
+    build_state: dict[str, Any] = {
+        "seeded": _probe_build_settings(target) is not None,
+    }
     stats = {
         "processed": 0, "invalid": 0, "errors": 0, "symcc_duration_s": 0.0,
         "coverage_requests": 0, "coverage_errors": 0, "coverage_new_lines": 0,
@@ -2615,7 +2626,7 @@ async def _prebuilt_protocol_worker(
     return summary
 
 
-async def _run_prebuilt_symcc_agent(
+async def _run_protocol_agent(
     *, prompt: str, target: TargetConfig, container: str, model: str,
     max_turns: int | None, system_prompt: str | None, max_resume_attempts: int,
     transcript_path: str | None, progress_prefix: str | None,
