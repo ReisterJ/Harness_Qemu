@@ -46,10 +46,15 @@ from .execution_protocol import (
     shell_argv,
     target_argv,
 )
+from .probe_trace import PROBE_HEADER, parse_trace, probe_header_readme
 from .probe_build import (
     BUILD_KIND,
     BUILD_RUNNER_PATH,
+    PROBE_INCLUDE,
     PROBE_PROTOCOL_ROOT,
+    PROBE_RUNNER_PATH,
+    PROBE_TRACE_ROOT,
+    probe_run_runner_script,
     PROBE_ROOT,
     build_readme,
     build_runner_script,
@@ -1702,7 +1707,8 @@ def _prepare_probe_build(container: str, target: TargetConfig, phase_timeout_s: 
     settings = _probe_build_settings(target)
     if settings is None:
         return
-    paths = [PROBE_ROOT, PROBE_SOURCE, REQUEST_ROOT, PENDING_ROOT, RESPONSE_ROOT, PROCESSED_ROOT]
+    paths = [PROBE_ROOT, PROBE_INCLUDE, PROBE_TRACE_ROOT, PROBE_SOURCE,
+             REQUEST_ROOT, PENDING_ROOT, RESPONSE_ROOT, PROCESSED_ROOT]
     rc, _out, err = docker_ops.exec_sh(
         container, "mkdir -p -- " + " ".join(shlex.quote(p) for p in paths), timeout=30
     )
@@ -1714,13 +1720,21 @@ def _prepare_probe_build(container: str, target: TargetConfig, phase_timeout_s: 
         if not local.is_file():
             raise RuntimeError(f"probe_build.files source not found: {local}")
         docker_ops.write_file(container, destination, local.read_bytes())
-    wait_seconds = max(60, int(phase_timeout_s) - 60)
-    docker_ops.write_file(container, BUILD_RUNNER_PATH, build_runner_script(wait_seconds))
-    rc, _out, err = docker_ops.exec_sh(
-        container, f"chmod 0555 -- {shlex.quote(BUILD_RUNNER_PATH)}", timeout=15
+    docker_ops.write_file(container, f"{PROBE_INCLUDE}/vpp_probe.h", PROBE_HEADER)
+    docker_ops.write_file(
+        container, f"{PROBE_PROTOCOL_ROOT}/PROBES.md", probe_header_readme()
     )
-    if rc:
-        raise RuntimeError(f"cannot enable probe build client: {err[-300:]}")
+    wait_seconds = max(60, int(phase_timeout_s) - 60)
+    for path, script in (
+        (BUILD_RUNNER_PATH, build_runner_script(wait_seconds)),
+        (PROBE_RUNNER_PATH, probe_run_runner_script(wait_seconds)),
+    ):
+        docker_ops.write_file(container, path, script)
+        rc, _out, err = docker_ops.exec_sh(
+            container, f"chmod 0555 -- {shlex.quote(path)}", timeout=15
+        )
+        if rc:
+            raise RuntimeError(f"cannot enable {path}: {err[-300:]}")
     docker_ops.write_file(
         container, f"{PROBE_PROTOCOL_ROOT}/build-template.json", build_template()
     )
@@ -1969,6 +1983,74 @@ def _reset_probe_workspace(container: str, target: TargetConfig) -> None:
         raise RuntimeError(f"cannot seed probe workspace: {err[-400:]}")
 
 
+def _execute_probe_run_request(
+    *,
+    container: str,
+    target: TargetConfig,
+    raw: bytes,
+    filename: str,
+    build_state: dict[str, Any],
+) -> dict[str, Any]:
+    """Run the agent's own build and return its probe trace.
+
+    This channel exists to observe, never to judge: the response reports what
+    the program printed and whether it crashed, but a crash here is only a
+    hypothesis until the clean binary reproduces it.
+    """
+    artifact = build_state.get("artifact") or {}
+    if not artifact.get("path"):
+        return {
+            "schema_version": 1,
+            "status": "no_build",
+            "errors": [
+                "no successful build yet; call run-build first "
+                "(a failed build does not count)"
+            ],
+        }
+    try:
+        request = parse_request(raw, filename=filename)
+    except (ExecutionRequestError, UnicodeDecodeError) as exc:
+        return {"schema_version": 1, "status": "invalid_request", "errors": [str(exc)]}
+
+    trace_path = f"{PROBE_TRACE_ROOT}/{request.request_id}.txt"
+    docker_ops.exec_sh(container, f"rm -f -- {shlex.quote(trace_path)}", timeout=15)
+    run = _run_protocol_binary(
+        container=container,
+        binary=str(artifact["path"]),
+        request=replace(
+            request, env={**request.env, "VPP_TRACE": trace_path}
+        ),
+        input_path=request.input_path,
+    )
+    trace: dict[str, Any] = {}
+    trace_text = ""
+    try:
+        raw_trace = docker_ops.read_file(container, trace_path)
+    except Exception:
+        raw_trace = b""
+    if raw_trace:
+        parsed = parse_trace(raw_trace)
+        trace = parsed.to_dict()
+        trace_text = parsed.describe()
+    else:
+        trace = {"schema_version": 1, "provider": "probe", "events": 0, "hits": [],
+                 "values": {}, "truncated": False}
+        trace_text = "no probe output was produced (nothing was written to VPP_TRACE)"
+    return {
+        "schema_version": 1,
+        "request_id": request.request_id,
+        "status": run.get("status"),
+        "build_id": artifact.get("request_id"),
+        "exit_code": run.get("exit_code"),
+        "duration_s": run.get("duration_s"),
+        "stdout_tail": (run.get("stdout") or "")[-4000:],
+        "stderr_tail": (run.get("stderr") or "")[-4000:],
+        "sanitizer_event": bool(run.get("sanitizer_event")),
+        "trace": trace,
+        "trace_text": trace_text,
+    }
+
+
 def _execute_build_request(
     *,
     container: str,
@@ -2073,6 +2155,14 @@ def _execute_prebuilt_protocol_request(
     build_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     kind = request_kind(raw)
+    if kind == "probe":
+        return _execute_probe_run_request(
+            container=container,
+            target=target,
+            raw=raw,
+            filename=filename,
+            build_state=build_state if build_state is not None else {},
+        )
     if kind == BUILD_KIND:
         return _execute_build_request(
             container=container,

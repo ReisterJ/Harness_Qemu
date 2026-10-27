@@ -221,3 +221,85 @@ def test_run_requests_still_parse_when_kind_is_named_explicitly():
     from harness.dynamic_validation import request_kind
 
     assert request_kind(b'{"schema_version":1,"kind":"run"}') == "run"
+
+
+# ── probe trace ──────────────────────────────────────────────────────────────
+
+
+def test_parse_trace_keeps_first_seen_order_and_values():
+    from harness.probe_trace import parse_trace
+
+    trace = parse_trace(
+        b"noise\n@@VPP hit a 1\n@@VPP i n -1\n@@VPP hit b 1\n@@VPP hit a 1\n"
+        b"@@VPP p ptr (nil)\n"
+    )
+    assert trace.hits == ["a", "b"]
+    assert trace.hit_counts["a"] == 2
+    assert trace.values == {"n": ["-1"], "ptr": ["(nil)"]}
+    assert trace.unparsed == 1
+
+
+def test_parse_trace_is_bounded_so_a_loop_cannot_flood_the_agent():
+    from harness.probe_trace import parse_trace
+
+    flood = b"".join(b"@@VPP i x 1\n" for _ in range(50))
+    trace = parse_trace(flood, budget=10)
+    assert trace.events == 10
+    assert trace.truncated is True
+    assert len(trace.values["x"]) <= 8
+
+
+def test_trace_summary_adapts_to_the_observation_contract():
+    from harness.probe_trace import parse_trace, to_execution_feedback
+
+    trace = parse_trace(b"@@VPP hit ckpt 1\n@@VPP i res_id -1\n")
+    feedback = to_execution_feedback(
+        trace, run_id="r1", input_bytes=b"in", status="completed", exit_code=1
+    )
+    assert feedback.provider == "probe"
+    assert "reached_locations" in feedback.capabilities
+    assert feedback.reached_locations == ({"name": "ckpt", "hits": 1},)
+    assert feedback.comparisons == ({"name": "res_id", "values": ["-1"]},)
+
+
+def test_probe_run_needs_a_successful_build_first():
+    from harness.dynamic_validation import _execute_probe_run_request
+
+    response = _execute_probe_run_request(
+        container="target", target=_target(), raw=_request(),
+        filename="build-001.json", build_state={},
+    )
+    assert response["status"] == "no_build"
+
+
+def test_probe_run_reports_a_trace_and_never_claims_a_verdict(monkeypatch):
+    from harness import dynamic_validation as dv
+
+    monkeypatch.setattr(docker_ops, "exec_sh", lambda *a, **k: (0, "", ""))
+    monkeypatch.setattr(
+        docker_ops, "read_file",
+        lambda *_a, **_k: b"@@VPP hit ckpt 1\n@@VPP i res_id -1\n",
+    )
+    monkeypatch.setattr(
+        dv, "_run_protocol_binary",
+        lambda **_k: {
+            "status": "failed", "exit_code": 1, "duration_s": 0.5,
+            "stdout": "", "stderr": "boom", "sanitizer_event": True,
+        },
+    )
+    import json
+
+    response = dv._execute_probe_run_request(
+        container="target", target=_target(),
+        raw=json.dumps({
+            "schema_version": 1, "request_id": "pr1", "kind": "probe",
+            "input_path": "/work/validation/inputs/a.bin",
+            "program_args": ["{input_file}"], "timeout_s": 30,
+        }).encode(),
+        filename="pr1.json",
+        build_state={"artifact": {"path": "/work/build/probe", "request_id": "b1"}},
+    )
+    assert response["status"] == "failed"
+    assert response["build_id"] == "b1"
+    assert response["trace"]["hits"] == ["ckpt"]
+    assert "res_id = -1" in response["trace_text"]

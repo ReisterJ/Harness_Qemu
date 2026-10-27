@@ -49,17 +49,29 @@ symbolic_execution:
 # null-function-pointer call loses every caller frame, which destroys the
 # crash-site evidence the whole pipeline depends on.
 probe_build:
+  # Two build details are load-bearing, both measured rather than assumed:
+  #
+  #   * `-fno-pie` / `-no-pie`: the shipped reference binary is EXEC, and a PIE
+  #     rebuild of this ASan target fails to start roughly 1 run in 10 (SIGSEGV
+  #     before main, no sanitizer report, no probe trace).  Non-PIE matched the
+  #     reference in 10/10 runs.
+  #   * `-g` is what lets ASan symbolize without any external symbolizer; do
+  #     not point ASAN_SYMBOLIZER_PATH at /out/llvm-symbolizer, which is a
+  #     different LLVM version and kills the report entirely.
+  #
   # The image has no libFuzzer; the harness links its own `main`, so the build
   # line has to hand the linker that object.
   files:
     libavc_file_driver.c: /work/build/driver.c
   command: >-
-    clang-15 -c -O1 -g -fsanitize=address -o /work/build/driver.o /work/build/driver.c &&
+    clang-15 -c -O1 -g -fno-pie -fsanitize=address -o /work/build/driver.o /work/build/driver.c &&
     export LIB_FUZZING_ENGINE="/work/build/driver.o -fsanitize=address" &&
     cmake -S . -B build-probe -DENABLE_SVC=ON -DSANITIZE=address
     -DCOMPILER_HAS_SANITIZE_FUZZER=TRUE
     -DCMAKE_C_COMPILER=clang-15 -DCMAKE_CXX_COMPILER=clang++-15
-    -DCMAKE_C_FLAGS="-O1 -g" -DCMAKE_CXX_FLAGS="-O1 -g" &&
+    -DCMAKE_C_FLAGS="-O1 -g -fno-pie -I/work/build/include"
+    -DCMAKE_CXX_FLAGS="-O1 -g -fno-pie -I/work/build/include"
+    -DCMAKE_EXE_LINKER_FLAGS="-no-pie" &&
     cmake --build build-probe -j"$(nproc)" --target svc_dec_fuzzer &&
     cp build-probe/svc_dec_fuzzer /work/build/probe
   timeout_s: 900

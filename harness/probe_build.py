@@ -29,6 +29,9 @@ PROBE_BINARY = f"{PROBE_ROOT}/probe"
 PROBE_LOG = f"{PROBE_ROOT}/build.log"
 BUILD_KIND = "build"
 BUILD_RUNNER_PATH = "/work/validation/run-build"
+PROBE_RUNNER_PATH = "/work/validation/run-probe"
+PROBE_INCLUDE = f"{PROBE_ROOT}/include"
+PROBE_TRACE_ROOT = f"{PROBE_ROOT}/traces"
 
 # Compiler diagnostics are the point of the build channel, but a full make log
 # is thousands of lines.  Keep every error, a few warnings, and a tail.
@@ -151,16 +154,11 @@ def extract_log_tail(*streams: str) -> str:
     return "…[truncated]\n" + merged[-MAX_LOG_TAIL_CHARS:]
 
 
-def build_runner_script(wait_seconds: int = 1800) -> bytes:
-    """The ``run-build`` wrapper.
-
-    Same handshake as ``run-input``: publish the request under
-    ``execution/pending`` and block for the orchestrator's response, so every
-    build lands in the same audit trail as every execution.
-    """
-    return b'''#!/bin/sh
+def _runner_script(tool: str, what: str, wait_seconds: int) -> bytes:
+    """One handshake for every tool, so the audit trail cannot diverge."""
+    template = b'''#!/bin/sh
 set -eu
-[ "$#" -eq 1 ] || { echo "usage: /work/validation/run-build REQUEST.json" >&2; exit 2; }
+[ "$#" -eq 1 ] || { echo "usage: __TOOL__ REQUEST.json" >&2; exit 2; }
 request=$1
 case "$request" in /work/validation/execution/requests/*.json) ;; *) echo "request must be under execution/requests" >&2; exit 2;; esac
 [ -f "$request" ] || { echo "request does not exist: $request" >&2; exit 2; }
@@ -172,7 +170,7 @@ pending="/work/validation/execution/pending/$name"
 response="/work/validation/execution/responses/$name"
 processed="/work/validation/execution/processed/$name"
 if [ -f "$processed" ]; then
-  echo "request id already consumed; create a new request id for every build" >&2
+  echo "request id already consumed; create a new request id for every __WHAT__" >&2
   exit 3
 fi
 [ ! -f "$pending" ] || cmp -s -- "$request" "$pending" || { echo "request id already pending" >&2; exit 3; }
@@ -183,9 +181,24 @@ while [ "$elapsed" -lt "$wait_seconds" ]; do
   [ ! -f "$response" ] || { cat "$response"; exit 0; }
   sleep 1; elapsed=$((elapsed + 1))
 done
-echo "build protocol timed out waiting for $name" >&2
+echo "__WHAT__ protocol timed out waiting for $name" >&2
 exit 124
-'''.replace(b"__WAIT_SECONDS__", str(int(wait_seconds)).encode())
+'''
+    return (
+        template.replace(b"__TOOL__", tool.encode())
+        .replace(b"__WHAT__", what.encode())
+        .replace(b"__WAIT_SECONDS__", str(int(wait_seconds)).encode())
+    )
+
+
+def build_runner_script(wait_seconds: int = 1800) -> bytes:
+    """`run-build`: publish a build request and block for the response."""
+    return _runner_script("/work/validation/run-build", "build", wait_seconds)
+
+
+def probe_run_runner_script(wait_seconds: int = 1800) -> bytes:
+    """`run-probe`: execute the agent's own build and collect a trace."""
+    return _runner_script("/work/validation/run-probe", "probe run", wait_seconds)
 
 
 def build_template() -> bytes:
