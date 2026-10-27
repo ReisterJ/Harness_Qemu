@@ -82,8 +82,18 @@ VPP_B("flag", some_condition);
 VPP_S("state", string_value);
 ```
 
-The `_ONCE` variants (`VPP_I_ONCE`, `VPP_P_ONCE`, `VPP_HIT_ONCE`) emit only on
-first encounter -- use them inside loops.
+Two bounded variants, and the choice matters:
+
+- `_ONCE` (`VPP_I_ONCE`, `VPP_P_ONCE`, `VPP_HIT_ONCE`) emits the first
+  encounter only. Use it to answer "was this reached".
+- `_LIMIT` (`VPP_I_LIMIT(name, value, 8)`, and the `P`/`B`/`HIT` forms) emits
+  the first n encounters.
+
+A site that runs once per layer, per NAL or per macroblock usually has a
+*different value on each pass*, and the one that decides the bug is often not
+the first. `_ONCE` there records the first value and hides the answer. If the
+variation is the point, use `_LIMIT` with 8 values and say so in
+`{PROBE_SUMMARY}`.
 
 Rules, in priority order:
 

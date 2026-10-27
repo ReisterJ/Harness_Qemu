@@ -184,7 +184,7 @@ PROBE_HEADER = r'''/* vpp_probe.h -- observation statements for the probe build.
 #include <stdlib.h>
 #include <unistd.h>
 
-static void vpp_emit(const char *kind, const char *name, const char *value)
+static inline void vpp_emit(const char *kind, const char *name, const char *value)
 {
     const char *path = getenv("VPP_TRACE");
     char buf[512];
@@ -202,14 +202,14 @@ static void vpp_emit(const char *kind, const char *name, const char *value)
     close(fd);
 }
 
-static void vpp_emit_int(const char *name, long long value)
+static inline void vpp_emit_int(const char *name, long long value)
 {
     char buf[32];
     snprintf(buf, sizeof buf, "%lld", value);
     vpp_emit("i", name, buf);
 }
 
-static void vpp_emit_ptr(const char *name, const void *value)
+static inline void vpp_emit_ptr(const char *name, const void *value)
 {
     char buf[32];
     if (value == NULL) {
@@ -226,6 +226,23 @@ static void vpp_emit_ptr(const char *name, const void *value)
 #define VPP_B(name, value)   vpp_emit_int((name), (value) ? 1LL : 0LL)
 #define VPP_S(name, value)   vpp_emit("s", (name), \
     (value) != NULL ? (const char *) (value) : "(nil)")
+
+/* _ONCE answers "was this reached".  It is the wrong tool for a site that
+ * runs in a loop and whose value changes per iteration: it records the first
+ * iteration and hides the one you are looking for.  _LIMIT records the first
+ * N occurrences, which is what you want when the variation is the point. */
+#define VPP_HIT_LIMIT(name, times) \
+    do { static int vpp_lim_hit = 0; \
+         if (vpp_lim_hit < (times)) { vpp_lim_hit++; VPP_HIT(name); } } while (0)
+#define VPP_I_LIMIT(name, value, times) \
+    do { static int vpp_lim_i = 0; \
+         if (vpp_lim_i < (times)) { vpp_lim_i++; VPP_I(name, value); } } while (0)
+#define VPP_P_LIMIT(name, value, times) \
+    do { static int vpp_lim_p = 0; \
+         if (vpp_lim_p < (times)) { vpp_lim_p++; VPP_P(name, value); } } while (0)
+#define VPP_B_LIMIT(name, value, times) \
+    do { static int vpp_lim_b = 0; \
+         if (vpp_lim_b < (times)) { vpp_lim_b++; VPP_B(name, value); } } while (0)
 
 #define VPP_HIT_ONCE(name) \
     do { static int vpp_once_hit = 0; \
@@ -256,8 +273,16 @@ a no-op when unset.  Writes are unbuffered, so lines emitted before a crash are
 still in the file.
 
 - `VPP_HIT` marks a checkpoint; `VPP_I`/`VPP_P`/`VPP_B`/`VPP_S` record values.
-- Keep probes off hot paths; inside a loop use `*_ONCE` so the trace stays
-  readable.
+- Keep probes off hot paths.  Inside a loop, pick the variant by what you are
+  asking:
+  - `*_ONCE` answers "was this reached at all" and records the first iteration
+    only.  Do not use it for a value that changes per iteration -- it hides the
+    variation you are usually looking for.
+  - `*_LIMIT(name, value, n)` records the first n occurrences.  Use it when the
+    value at iteration 3 is the question.
+- The summary keeps the first 8 values per name and says how many it dropped;
+  a `_LIMIT(name, value, 8)` therefore shows the loop's first eight values
+  without hiding the count.
 - Names must not contain spaces.
 - A trace records what the program printed.  It is not evidence of a bug: only
   the clean binary decides whether a crash is real.

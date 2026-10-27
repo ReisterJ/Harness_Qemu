@@ -629,3 +629,32 @@ def test_trace_summary_says_how_many_values_it_dropped():
     text = parse_trace(raw).describe()
     assert "… (+21 more)" in text
     assert "keep the first 8" in text
+
+
+def test_probe_header_limit_variants_keep_the_variation(tmp_path):
+    """A call site inside a per-layer loop must be able to record each pass."""
+    import subprocess
+
+    from harness.probe_trace import PROBE_HEADER
+
+    (tmp_path / "vpp_probe.h").write_bytes(PROBE_HEADER)
+    (tmp_path / "m.c").write_text(
+        '#include "vpp_probe.h"\n'
+        "int main(void){ for (int i = 0; i < 5; i++) {"
+        ' VPP_I_LIMIT("v", i, 3); VPP_I_ONCE("first", i); } return 0; }\n'
+    )
+    binary = tmp_path / "m"
+    subprocess.run(
+        ["gcc", "-O1", "-Wall", "-Werror", f"-I{tmp_path}",
+         "-o", str(binary), str(tmp_path / "m.c")],
+        check=True,
+    )
+    trace = tmp_path / "t"
+    subprocess.run([str(binary)], check=True, env={"VPP_TRACE": str(trace)})
+    lines = trace.read_text().splitlines()
+    assert lines == [
+        "@@VPP i v 0",
+        "@@VPP i first 0",
+        "@@VPP i v 1",
+        "@@VPP i v 2",
+    ]
