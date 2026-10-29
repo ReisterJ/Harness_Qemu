@@ -64,6 +64,7 @@ YYYY-MM-DD-<target>-<experiment-topic>.md
 | 2026-10-27 | [arvo-62290 构建期插桩 + codex/luna 首轮实跑](2026-10-27-arvo-62290-probe-instrumentation-codex-luna.md) | 构建期插桩（agent 读报告插 `VPP_*`）在真实模型下能否产出可用观察点、hunt 能否据此看到运行时状态 | 否 | 否 | 插桩 316s、24 个观察点覆盖整条执行链；hunt 命中崩溃函数 8 次，trace 直接读出"`-1` 在 resamp 内产生、到调用点已变成 `0`"；未命中源于三处工程缺陷（`_ONCE` 丢逐层变化、摘要隐瞒截断、无请求模板），均已修复 |
 | 2026-10-29 | [arvo-62290 构建期插桩第二轮](2026-10-29-arvo-62290-probe-instrumentation-round2.md) | 修复 `_LIMIT`/摘要截断/请求模板后，trace 能否读出"坏状态是否形成"而非只看到"函数被到达" | 否 | 否 | `bad_state_observed` 从无到有（轮 13/14/16/17）；无效请求 4→0、工具调用 212→154、hunt 1804s→1403s；缺口从"到达 8 次不知为何"收敛为"只差宏块级 `base_mode_flag` 置 1"；新暴露插桩 pass 无种子输入、agent 提前 400s 收尾 |
 
+| 2026-10-29 | [arvo-62290 构建期插桩第三轮](2026-10-29-arvo-62290-probe-instrumentation-round3.md) | 种子输入与共享相位预算修复后，pass 能否自证探针可达、预算是否真的约束整相位 | 否 | 否 | 共享时钟生效（175.4+2225.5=2400.9s，预算 2400s）；插桩 389s→175s、构建 3→1；hunt 内重新插桩 16 次；首次带着 `inter_layer_pred_req=1` 进入间接调用（`res_id=0` 仍不崩）；卡点细化为"需要非 skip 宏块 + `base_mode_flag=1` + 跳过增强层初始化"，并新发现 `first_mb!=0` 被 deblock 提前拒绝 |
 > **静态报告路径注记**：本目录 10-04～10-06 的记录里写的 `targets/mruby-arvo-feedback/static-report-57672-v2.json`
 > 已于 2026-10-08 删除（该路径在记录当时是正确的历史事实）。要复原当时用的那一版或确认"最后使用的是哪份"，
 > 见 [MRuby 57672 静态报告版本对照](2026-10-09-mruby-57672-static-report-versions.md)。
