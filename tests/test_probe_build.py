@@ -3,6 +3,7 @@
 """Contract tests for the opt-in probe build channel."""
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -40,12 +41,9 @@ def _target(**overrides) -> SimpleNamespace:
         "files": {},
     }
     probe.update(overrides.pop("probe_build", {}))
-    return SimpleNamespace(
-        probe_build=probe,
-        source_root="/src/libavc",
-        dockerfile_dir="/tmp",
-        **overrides,
-    )
+    fields = {"source_root": "/src/libavc", "dockerfile_dir": "/tmp"}
+    fields.update(overrides)
+    return SimpleNamespace(probe_build=probe, **fields)
 
 
 def test_parse_build_request_accepts_the_documented_shape():
@@ -658,3 +656,162 @@ def test_probe_header_limit_variants_keep_the_variation(tmp_path):
         "@@VPP i v 1",
         "@@VPP i v 2",
     ]
+
+
+def test_seed_inputs_are_copied_into_the_hunt_input_directory(tmp_path, monkeypatch):
+    from harness import dynamic_validation as dv
+
+    (tmp_path / "seed.bin").write_bytes(b"SEED")
+    written: dict[str, bytes] = {}
+    monkeypatch.setattr(
+        docker_ops, "write_file",
+        lambda _c, path, data: written.__setitem__(path, data),
+    )
+    target = _target(dockerfile_dir=str(tmp_path))
+    installed = dv._install_probe_seeds(
+        "target", target, {"seed_inputs": ["seed.bin"]}
+    )
+    assert installed == ["/work/validation/inputs/seed.bin"]
+    assert written["/work/validation/inputs/seed.bin"] == b"SEED"
+
+
+def test_a_missing_seed_fails_prepare_instead_of_silently_skipping(tmp_path):
+    from harness import dynamic_validation as dv
+
+    with pytest.raises(RuntimeError, match="seed_inputs entry not found"):
+        dv._install_probe_seeds(
+            "target", _target(dockerfile_dir=str(tmp_path)), {"seed_inputs": ["nope.bin"]}
+        )
+
+
+def test_instrumentation_prompt_tells_the_agent_to_prove_reachability_with_a_seed():
+    from harness.prompts.probe_instrumentation_prompt import (
+        build_probe_instrumentation_prompt,
+    )
+
+    with_seed = build_probe_instrumentation_prompt(
+        candidate=_candidate(), source_root="/s", binary_path="/b",
+        max_builds=5, seeds=["/work/validation/inputs/seed.bin"],
+    )
+    assert "Seed input(s)" in with_seed
+    assert "seed.bin" in with_seed
+    assert "prove the probes are reachable" in with_seed
+
+    without = build_probe_instrumentation_prompt(
+        candidate=_candidate(), source_root="/s", binary_path="/b", max_builds=5
+    )
+    assert "No seed input is installed" in without
+    assert "unverified checkpoint" in without
+
+
+def test_config_rejects_an_absolute_seed_path(tmp_path):
+    from harness.config import TargetConfig
+
+    (tmp_path / "config.yaml").write_text(
+        "\n".join(
+            [
+                "binary_path: /out/bin",
+                "source_root: /src",
+                "probe_build:",
+                "  command: make",
+                "  seed_inputs: ['/etc/passwd']",
+            ]
+        )
+    )
+    with pytest.raises(ValueError, match="seed_inputs"):
+        TargetConfig.load(tmp_path)
+
+
+class _FakeSession:
+    container = "fake-container"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _patch_dynamic(monkeypatch, *, instrument, captured):
+    from harness import dynamic_validation as dv
+
+    monkeypatch.setattr(
+        dv, "open_runtime_session", lambda *a, **k: _FakeSession()
+    )
+    monkeypatch.setattr(dv, "_prepare_probe_build", lambda *a, **k: None)
+    monkeypatch.setattr(dv, "_prepare_iteration_workspace", lambda *a, **k: None)
+    monkeypatch.setattr(dv, "_probe_instrumentation_pass", instrument)
+    monkeypatch.setattr(docker_ops, "exec_sh", lambda *a, **k: (0, "", ""))
+    monkeypatch.setattr(docker_ops, "read_file", lambda *a, **k: b"")
+    monkeypatch.setattr(dv, "_collect_iteration_records", lambda *a, **k: ([], []))
+    monkeypatch.setattr(dv, "_read_codex_goal_state", lambda *a, **k: None)
+
+    async def fake_agent(**kwargs):
+        captured["phase_timeout_s"] = kwargs.get("phase_timeout_s")
+        from harness.agent import AgentResult
+
+        return AgentResult()
+
+    monkeypatch.setattr(dv, "run_agent", fake_agent)
+
+
+def test_the_instrumentation_pass_spends_from_the_phase_budget(monkeypatch):
+    """`--phase-timeout` bounds the whole dynamic phase, not each sub-phase."""
+    import asyncio
+    import time as _time
+
+    from harness.config import TargetConfig
+    from harness.dynamic_validation import run_dynamic_validation
+
+    target = TargetConfig.load(
+        Path(__file__).resolve().parents[1] / "targets" / "arvo-62290"
+    )
+    captured: dict = {}
+
+    async def slow_pass(**_kwargs):
+        _time.sleep(0.25)
+        return {"status": "ready"}
+
+    _patch_dynamic(monkeypatch, instrument=slow_pass, captured=captured)
+    asyncio.run(
+        run_dynamic_validation(
+            target, _candidate(), model="m", max_turns=3,
+            instrumentation="off", phase_timeout_s=1000.0,
+        )
+    )
+    assert captured["phase_timeout_s"] is not None
+    assert captured["phase_timeout_s"] < 1000.0
+    assert captured["phase_timeout_s"] > 990.0
+
+
+def test_a_pass_that_eats_the_budget_blocks_instead_of_starting_a_starved_hunt(
+    monkeypatch,
+):
+    import asyncio
+
+    from harness.config import TargetConfig
+    from harness.dynamic_validation import run_dynamic_validation
+
+    target = TargetConfig.load(
+        Path(__file__).resolve().parents[1] / "targets" / "arvo-62290"
+    )
+    captured: dict = {}
+
+    async def greedy_pass(**_kwargs):
+        return {"status": "ready"}
+
+    # A hunt needs at least this much left; set it above the whole phase so the
+    # post-pass check trips.
+    monkeypatch.setattr(
+        "harness.dynamic_validation.MIN_HUNT_BUDGET_S", 5_000.0
+    )
+    _patch_dynamic(monkeypatch, instrument=greedy_pass, captured=captured)
+    outcome, _agent, _timings = asyncio.run(
+        run_dynamic_validation(
+            target, _candidate(), model="m", max_turns=3,
+            instrumentation="off", phase_timeout_s=1000.0,
+        )
+    )
+    assert outcome.status == "environment_blocked"
+    assert "instrumentation pass" in outcome.reason
+    assert "phase_timeout_s" not in captured

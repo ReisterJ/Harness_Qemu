@@ -54,6 +54,7 @@ from .probe_build import (
     PROBE_KIND,
     PROBE_PROTOCOL_ROOT,
     PROBE_REQUEST_KEYS,
+    PROBE_SEEDS,
     PROBE_RUNNER_PATH,
     PROBE_TRACE_ROOT,
     probe_run_runner_script,
@@ -68,6 +69,7 @@ from .probe_build import (
     PROBE_PRISTINE,
     PROBE_SOURCE,
     PROBE_SUMMARY,
+    MAX_SEED_INPUTS,
     ProbeBuildRequest,
     ProbeBuildRequestError,
     extract_diagnostics,
@@ -102,6 +104,9 @@ _DYNAMIC_STATUSES = {
     "iteration_exhausted",
 }
 _MAX_ITERATION_BYTES = 50_000
+# A hunt that starts with less than this cannot form, probe and record a
+# round, so the phase is reported blocked instead of running it anyway.
+MIN_HUNT_BUDGET_S = 300.0
 _CRASH_RESULT_XML_PATH = "/work/validation/crash-result.xml"
 _CRASH_RESULT_TEMPLATE_PATH = "/work/validation/crash-result-template.xml"
 _CRASH_RESULT_FIELDS = (
@@ -150,6 +155,12 @@ async def run_dynamic_validation(
     instrumentation_prepared: InstrumentationReport | None = None
     instrumentation_result: InstrumentationReport | None = None
     symbolic_result: dict | None = None
+    # ``phase_timeout_s`` is the deadline for the whole dynamic phase, so the
+    # pre-hunt instrumentation pass spends from the same clock as the hunt it
+    # prepares.  Timing them independently would let a 1800-second phase run for
+    # 1800 + instrumentation seconds.
+    phase_started = time.monotonic()
+    hunt_budget_s: float | None = phase_timeout_s
     with _open_dynamic_session(
         target,
         container_name=container_name,
@@ -181,8 +192,28 @@ async def run_dynamic_validation(
                 progress_prefix=progress_prefix,
                 build_state=probe_build_state,
                 phase_timeout_s=phase_timeout_s,
+                elapsed_s=0.0,
             )
             timings["probe_instrumentation"] = time.time() - prepare_probe_started
+            if phase_timeout_s is not None:
+                hunt_budget_s = max(
+                    0.0, phase_timeout_s - (time.monotonic() - phase_started)
+                )
+        if hunt_budget_s is not None and hunt_budget_s < MIN_HUNT_BUDGET_S:
+            spent = time.monotonic() - phase_started
+            return DynamicValidationResult(
+                candidate_id=candidate.candidate_id,
+                status="environment_blocked",
+                reason=(
+                    f"the pre-hunt instrumentation pass used {spent:.0f}s of the "
+                    f"{phase_timeout_s:.0f}s dynamic-phase budget, leaving "
+                    f"{hunt_budget_s:.0f}s -- less than the "
+                    f"{MIN_HUNT_BUDGET_S:.0f}s a hunt needs to be meaningful. "
+                    "Raise --phase-timeout or lower probe_build.instrument_timeout_s."
+                ),
+                iterations=[],
+                iteration_errors=[],
+            ), AgentResult(), timings
         if provider is not None:
             prepare_started = time.time()
             instrumentation_prepared = provider.prepare(
@@ -231,7 +262,7 @@ async def run_dynamic_validation(
                 runtime_context=target.runtime_context(),
                 instrumentation_context=instrumentation_context,
                 symbolic_context=symbolic_context,
-                phase_timeout_s=phase_timeout_s,
+                phase_timeout_s=hunt_budget_s,
                 goal_tracking=codex_backend,
                 budget_commitment=codex_backend and codex_budget_commitment(),
             )
@@ -246,7 +277,7 @@ async def run_dynamic_validation(
                 transcript_path=transcript_path,
                 progress_prefix=progress_prefix,
                 result_path=symbolic_execution_result_path,
-                phase_timeout_s=phase_timeout_s,
+                phase_timeout_s=hunt_budget_s,
                 focus_functions=focus_functions,
                 build_state=probe_build_state,
             )
@@ -268,7 +299,7 @@ async def run_dynamic_validation(
                 runtime_context=target.runtime_context(),
                 instrumentation_context=instrumentation_context,
                 symbolic_context=symbolic_context,
-                phase_timeout_s=phase_timeout_s,
+                phase_timeout_s=hunt_budget_s,
                 goal_tracking=codex_backend,
                 budget_commitment=codex_backend and codex_budget_commitment(),
             )
@@ -283,7 +314,7 @@ async def run_dynamic_validation(
                 transcript_path=transcript_path,
                 progress_prefix=progress_prefix,
                 result_path=symbolic_execution_result_path,
-                phase_timeout_s=phase_timeout_s,
+                phase_timeout_s=hunt_budget_s,
                 focus_functions=focus_functions,
                 build_state=probe_build_state,
             )
@@ -1771,7 +1802,8 @@ def _prepare_probe_build(container: str, target: TargetConfig, phase_timeout_s: 
     if settings is None:
         return
     paths = [PROBE_ROOT, PROBE_INCLUDE, PROBE_TRACE_ROOT, PROBE_SOURCE,
-             REQUEST_ROOT, PENDING_ROOT, RESPONSE_ROOT, PROCESSED_ROOT]
+             PROBE_SEEDS, REQUEST_ROOT, PENDING_ROOT, RESPONSE_ROOT,
+             PROCESSED_ROOT]
     rc, _out, err = docker_ops.exec_sh(
         container, "mkdir -p -- " + " ".join(shlex.quote(p) for p in paths), timeout=30
     )
@@ -1784,6 +1816,7 @@ def _prepare_probe_build(container: str, target: TargetConfig, phase_timeout_s: 
         if not local.is_file():
             raise RuntimeError(f"probe_build.files source not found: {local}")
         docker_ops.write_file(container, destination, local.read_bytes())
+    seed_names = _install_probe_seeds(container, target, settings)
     docker_ops.write_file(container, f"{PROBE_INCLUDE}/vpp_probe.h", PROBE_HEADER)
     docker_ops.write_file(
         container, f"{PROBE_PROTOCOL_ROOT}/PROBES.md", probe_header_readme()
@@ -1827,6 +1860,7 @@ async def _probe_instrumentation_pass(
     progress_prefix: str | None,
     build_state: dict[str, Any],
     phase_timeout_s: float | None,
+    elapsed_s: float = 0.0,
 ) -> dict[str, Any]:
     """Insert observation points into the sources before the hunt starts.
 
@@ -1843,11 +1877,16 @@ async def _probe_instrumentation_pass(
     budget = float(timeout_s) if timeout_s else (
         min(900.0, phase_timeout_s / 4) if phase_timeout_s else 900.0
     )
+    if phase_timeout_s is not None:
+        # Leave the hunt a workable share: an instrumentation pass that spends
+        # the whole phase produces probes nobody gets to use.
+        budget = min(budget, max(60.0, phase_timeout_s - elapsed_s - MIN_HUNT_BUDGET_S))
     prompt = build_probe_instrumentation_prompt(
         candidate=candidate,
         source_root=target.source_root,
         binary_path=target.binary_path,
         max_builds=settings["max_builds"],
+        seeds=list(settings.get("seed_inputs") or []),
     )
     stop = asyncio.Event()
     started = time.time()
@@ -1893,9 +1932,11 @@ async def _probe_instrumentation_pass(
         status = "build_failed"
     else:
         status = "no_build"
+    seed_names = list(settings.get("seed_inputs") or [])
     return {
         "status": status,
         "agent_error": result.error or "",
+        "seeds": [Path(name).name for name in seed_names],
         "builds_used": builds,
         "builds_left": max(0, settings["max_builds"] - builds),
         "changed_files": list(build_state.get("changed_files") or []),
@@ -2131,6 +2172,7 @@ def _probe_build_settings(target: TargetConfig) -> dict[str, Any] | None:
         "timeout_s": int(settings.get("timeout_s") or 300),
         "max_builds": int(settings.get("max_builds") or 30),
         "files": {str(k): str(v) for k, v in files.items()},
+        "seed_inputs": [str(x) for x in (settings.get("seed_inputs") or [])],
         "clean_args": tuple(settings.get("clean_args") or ("{input_file}",)),
         "clean_timeout_s": int(settings.get("clean_timeout_s") or 60),
         "instrument_turns": int(settings.get("instrument_turns") or 60),
@@ -2162,6 +2204,30 @@ def _snapshot_probe_pristine(container: str, target: TargetConfig) -> None:
     )
     if rc:
         raise RuntimeError(f"cannot snapshot probe sources: {err[-400:]}")
+
+
+def _install_probe_seeds(
+    container: str, target: TargetConfig, settings: dict[str, Any]
+) -> list[str]:
+    """Copy a few real inputs in so probe placement can be checked.
+
+    The instrumentation pass has no way to author a valid container itself, and
+    a probe nobody has executed is a guess.  A seed makes "is this checkpoint
+    reachable" answerable before the hunt starts.
+    """
+    seeds = list(settings.get("seed_inputs") or [])
+    if not seeds:
+        return []
+    base = Path(target.dockerfile_dir)
+    installed: list[str] = []
+    for name in seeds[:MAX_SEED_INPUTS]:
+        local = base / name
+        if not local.is_file():
+            raise RuntimeError(f"probe_build.seed_inputs entry not found: {local}")
+        guest = f"{PROBE_SEEDS}/{local.name}"
+        docker_ops.write_file(container, guest, local.read_bytes())
+        installed.append(guest)
+    return installed
 
 
 def _reset_probe_workspace(

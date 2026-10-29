@@ -177,6 +177,21 @@ class TargetConfig:
                     "containing exactly one {input_file} placeholder"
                 )
             probe_build["clean_args"] = list(clean_args)
+            seed_inputs = probe_build.get("seed_inputs", [])
+            if (
+                not isinstance(seed_inputs, list)
+                or len(seed_inputs) > 32
+                or not all(
+                    isinstance(item, str) and item and "\x00" not in item
+                    and not item.startswith("/")
+                    for item in seed_inputs
+                )
+            ):
+                raise ValueError(
+                    "probe_build.seed_inputs must be a list of at most 32 "
+                    "paths relative to the target directory"
+                )
+            probe_build["seed_inputs"] = list(seed_inputs)
             for key in ("instrument_turns", "instrument_timeout_s"):
                 value = probe_build.get(key)
                 if value is not None and (

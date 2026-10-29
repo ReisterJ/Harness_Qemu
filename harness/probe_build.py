@@ -47,6 +47,8 @@ PROBE_PRISTINE = f"{PROBE_ROOT}/pristine"
 PROBE_DIFFS = f"{PROBE_ROOT}/diffs"
 PROBE_CLEAN_DIGEST = f"{PROBE_ROOT}/clean.sha256"
 PROBE_SUMMARY = f"{PROBE_ROOT}/PROBES.md"
+PROBE_SEEDS = "/work/validation/inputs"
+MAX_SEED_INPUTS = 32
 MAX_CHANGED_FILES = 200
 
 # Compiler diagnostics are the point of the build channel, but a full make log

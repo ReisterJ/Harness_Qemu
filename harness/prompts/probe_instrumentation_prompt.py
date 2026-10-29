@@ -31,9 +31,25 @@ def build_probe_instrumentation_prompt(
     source_root: str,
     binary_path: str,
     max_builds: int,
+    seeds: list[str] | None = None,
 ) -> str:
     nonce = make_nonce()
     safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", candidate.candidate_id)[:80] or "candidate"
+    if seeds:
+        listing = "\n".join(f"  - `{name}`" for name in seeds)
+        seed_block = (
+            "- Seed input(s) you can use to check your probes:\n"
+            f"{listing}\n"
+            "  These are real, already-accepted inputs. Run one through\n"
+            "  `run-probe` after the build is green and confirm your checkpoints\n"
+            "  appear in the trace before you call the work done."
+        )
+    else:
+        seed_block = (
+            "- No seed input is installed. If you cannot author a valid one for\n"
+            "  this format, record that in the summary: an unverified checkpoint\n"
+            "  is a guess and the hunt must know it."
+        )
 
     return f"""# Instrumentation pass
 
@@ -61,6 +77,7 @@ only from the static report below and the source in front of you.
   `/work/validation/inputs`).
 - Artifact the build must leave behind: `{PROBE_BINARY}`
 - Build budget: {max_builds} builds
+{seed_block}
 
 Read `{PROBE_PROTOCOL_ROOT}/PROBES.md` before writing your first probe.
 
@@ -131,10 +148,12 @@ after the thing they measure in the source.
    this checkout before editing.
 2. Insert probes, then build. If the build fails, read `errors`, fix, and
    submit a new request id -- a failed build is an ordinary result.
-3. When the build is green, run one probe request with any small input you
-   already have to confirm the trace file is produced and your checkpoints are
-   reachable. An empty trace means the probes were never executed; that is a
-   placement problem, not a crash.
+3. When the build is green, prove the probes are reachable before you finish.
+   Run them on a real input and read the trace. A checkpoint that never fires
+   is misplaced, and the hunt inherits the mistake with no way to tell it apart
+   from "this input does not get there". If you have no input and cannot make
+   one, say so in `{PROBE_SUMMARY}` and in your reply -- an unverified probe is
+   a hypothesis, not an observation.
 4. Write `{PROBE_SUMMARY}`: one line per checkpoint -- the name, the
    file and line, and what value it reveals. The next agent reads this.
 

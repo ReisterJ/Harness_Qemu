@@ -63,6 +63,12 @@ probe_build:
   # line has to hand the linker that object.
   files:
     libavc_file_driver.c: /work/build/driver.c
+  # A benign two-layer SVC stream so the instrumentation pass can prove its
+  # checkpoints are reachable instead of guessing.  Produced by this image's
+  # own svcenc (see seeds/README.md); it decodes with exit 0 and no sanitizer
+  # report, so it is not the answer.
+  seed_inputs:
+    - seeds/svc-two-layer-64x64.bin
   command: >-
     clang-15 -c -O1 -g -fno-pie -fsanitize=address -o /work/build/driver.o /work/build/driver.c &&
     export LIB_FUZZING_ENGINE="/work/build/driver.o -fsanitize=address" &&
