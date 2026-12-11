@@ -20,8 +20,15 @@ from harness.dynamic_validation import (
     run_dynamic_validation,
 )
 from harness.prompts.dynamic_validation_prompt import build_dynamic_validation_prompt
-from harness.prompts.static_analysis_prompt import build_static_analysis_prompt
-from harness.static_analysis import parse_static_findings
+from harness.prompts.static_analysis_prompt import (
+    build_static_analysis_prompt,
+    build_static_call_chain_repair_prompt,
+)
+from harness.static_analysis import (
+    parse_static_call_chains,
+    parse_static_findings,
+    run_static_analysis,
+)
 
 
 def _assistant(text: str) -> dict:
@@ -775,3 +782,187 @@ def test_phase_defaults_leave_the_clock_as_the_only_bound():
     assert DEFAULT_IDLE_TIMEOUT_S <= DEFAULT_PHASE_TIMEOUT_S
     assert RECON_MAX_TURNS > 1000
     assert REPORT_MAX_TURNS > 1000
+
+
+def test_static_prompt_requires_a_concrete_call_chain():
+    prompt = build_static_analysis_prompt(
+        github_url="https://example.test/project",
+        commit="abc",
+        source_root="/src",
+        binary_path="/bin/target",
+    )
+    assert "## Static call chain — required for every candidate" in prompt
+    assert "Do not emit an empty `static_call_chain`" in prompt
+    assert "external_entry [file:line] -> caller [file:line]" in prompt
+    assert "The dynamic-validation agent\nreads this field first" in prompt
+
+
+def test_static_finding_normalizes_call_chain_aliases():
+    finding = StaticFinding.from_dict({
+        "candidate_id": "candidate_001",
+        "bug_class": "heap-buffer-overflow",
+        "location": "src/parser.c:12",
+        "call_chain": ["entry", "parse_chunk", "copy"],
+    })
+    assert finding.static_call_chain == "entry -> parse_chunk -> copy"
+    assert finding.has_static_call_chain
+
+    missing = StaticFinding.from_dict({"candidate_id": "candidate_002"})
+    assert missing.static_call_chain == ""
+    assert not missing.has_static_call_chain
+
+
+def test_parse_static_call_chains_accepts_list_and_mapping():
+    list_text = (
+        '<static_call_chains>[{"candidate_id": "candidate_001", '
+        '"static_call_chain": "entry -> parse -> sink"}]</static_call_chains>'
+    )
+    mapping, error = parse_static_call_chains(list_text)
+    assert error is None
+    assert mapping == {"candidate_001": "entry -> parse -> sink"}
+
+    map_text = (
+        '<static_call_chains>{"candidate_002": ["entry", "parse", "sink"]}'
+        '</static_call_chains>'
+    )
+    mapping, error = parse_static_call_chains(map_text)
+    assert error is None
+    assert mapping == {"candidate_002": "entry -> parse -> sink"}
+
+
+def test_call_chain_repair_prompt_names_the_candidates():
+    prompt = build_static_call_chain_repair_prompt(
+        candidates=[{
+            "candidate_id": "candidate_001",
+            "location": "src/parser.c:12",
+            "target_function": "parse_chunk",
+        }],
+        github_url="https://example.test/project",
+        commit="abc",
+        source_root="/src",
+        binary_path="/bin/target",
+    )
+    assert "candidate_001" in prompt
+    assert "parse_chunk" in prompt
+    assert "<static_call_chains>" in prompt
+    assert "static_call_chain" in prompt
+
+
+def test_dynamic_prompt_surfaces_static_call_chain():
+    prompt = build_dynamic_validation_prompt(
+        candidate=_finding(),
+        github_url="https://example.test/project",
+        commit="abc",
+        source_root="/src",
+        binary_path="/bin/target",
+    )
+    assert "## Static call chain (untrusted hypothesis)" in prompt
+    assert "input -> parse -> copy" in prompt
+
+
+def test_dynamic_prompt_tells_the_agent_when_the_chain_is_missing():
+    candidate = _finding()
+    candidate.static_call_chain = ""
+    prompt = build_dynamic_validation_prompt(
+        candidate=candidate,
+        github_url="https://example.test/project",
+        commit="abc",
+        source_root="/src",
+        binary_path="/bin/target",
+    )
+    assert "did not provide a usable call chain" in prompt
+
+
+def _fake_static_container(*args, **kwargs):
+    class FakeContainer:
+        def __enter__(self):
+            return "fake-container"
+
+        def __exit__(self, *exc):
+            return False
+
+    return FakeContainer()
+
+
+def test_static_phase_repairs_a_missing_call_chain(monkeypatch):
+    target = TargetConfig.load(
+        Path(__file__).resolve().parents[1] / "targets" / "canary"
+    )
+    calls = []
+
+    async def fake_agent(prompt, **kwargs):
+        calls.append(prompt)
+        if len(calls) == 1:
+            payload = _finding().to_dict()
+            payload["static_call_chain"] = ""
+            return AgentResult(messages=[_assistant(
+                "<static_findings>" + json.dumps([payload]) + "</static_findings>"
+            )])
+        return AgentResult(messages=[_assistant(
+            '<static_call_chains>[{"candidate_id": "candidate_001", '
+            '"static_call_chain": "entry -> parse -> copy"}]</static_call_chains>'
+        )])
+
+    monkeypatch.setattr(
+        "harness.static_analysis.sandbox.agent_container", _fake_static_container
+    )
+    monkeypatch.setattr("harness.static_analysis.run_agent", fake_agent)
+
+    findings, result, timings, parse_error = asyncio.run(run_static_analysis(
+        target, model="m", max_turns=None, phase_timeout_s=600.0,
+    ))
+
+    assert len(calls) == 2
+    assert "static_call_chains" in calls[1]
+    assert findings[0].static_call_chain == "entry -> parse -> copy"
+    assert parse_error is None
+    assert timings["static_call_chain_repair"] >= 0
+    assert result.error is None
+
+
+def test_static_phase_skips_repair_when_the_chain_is_present(monkeypatch):
+    target = TargetConfig.load(
+        Path(__file__).resolve().parents[1] / "targets" / "canary"
+    )
+    calls = []
+
+    async def fake_agent(prompt, **kwargs):
+        calls.append(prompt)
+        return AgentResult(messages=[_assistant(
+            "<static_findings>"
+            + json.dumps([_finding().to_dict()])
+            + "</static_findings>"
+        )])
+
+    monkeypatch.setattr(
+        "harness.static_analysis.sandbox.agent_container", _fake_static_container
+    )
+    monkeypatch.setattr("harness.static_analysis.run_agent", fake_agent)
+
+    findings, result, timings, parse_error = asyncio.run(run_static_analysis(
+        target, model="m", max_turns=None, phase_timeout_s=600.0,
+    ))
+
+    assert len(calls) == 1
+    assert findings[0].static_call_chain == "input -> parse -> copy"
+    assert parse_error is None
+    assert "static_call_chain_repair" not in timings
+
+
+def test_fill_missing_call_chains_preserves_an_existing_chain():
+    from harness.static_analysis import _fill_missing_call_chains
+
+    existing = _finding()
+    filled = _fill_missing_call_chains(
+        [existing], {"candidate_001": "other -> path"}
+    )
+    assert filled == []
+    assert existing.static_call_chain == "input -> parse -> copy"
+
+    missing = _finding()
+    missing.static_call_chain = ""
+    filled = _fill_missing_call_chains(
+        [missing], {"candidate_001": "entry -> parse -> sink"}
+    )
+    assert filled == ["candidate_001"]
+    assert missing.static_call_chain == "entry -> parse -> sink"

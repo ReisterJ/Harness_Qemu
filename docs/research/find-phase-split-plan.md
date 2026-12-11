@@ -130,7 +130,7 @@ run_find()
 candidate_id              候选唯一 ID
 bug_class                 漏洞类型
 location                  文件、函数和行号
-static_call_chain         静态调用链
+static_call_chain         静态调用链（必填；第一轮缺失时静态相位会做一次只读补齐）
 entry_points              外部入口列表
 attacker_controlled_data  攻击者可控数据来源
 reachability_evidence     入口可达性证据

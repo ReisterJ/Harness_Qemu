@@ -103,6 +103,87 @@ class LogicArtifact:
         )
 
 
+_STATIC_CALL_CHAIN_KEYS = (
+    "static_call_chain",
+    "call_chain",
+    "static_call_path",
+    "call_path",
+    "reachability_chain",
+)
+_MAX_STATIC_CALL_CHAIN_CHARS = 8_000
+
+
+def normalize_static_call_chain(value: Any) -> str:
+    """Normalize the shapes a model uses for a caller-to-callee path.
+
+    The static contract asks for a single ``static_call_chain`` string, but
+    models occasionally emit a list of frames or rename the key.  Accept both
+    without inventing frames: a list becomes an ``a -> b -> c`` string, a
+    string keeps its content minus surrounding fences/quotes, and anything
+    else is treated as absent.
+    """
+    if isinstance(value, (list, tuple)):
+        frames = []
+        for item in value[:64]:
+            if isinstance(item, dict):
+                item = (
+                    item.get("function")
+                    or item.get("name")
+                    or item.get("symbol")
+                    or ""
+                )
+            text = str(item or "").strip().strip("`'\"")
+            if text:
+                frames.append(text)
+        return " -> ".join(frames)[:_MAX_STATIC_CALL_CHAIN_CHARS]
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    text = re.sub(
+        r"^```(?:text|json)?\s*|\s*```$", "", text, flags=re.IGNORECASE
+    )
+    text = text.strip().strip("`'\"")
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r" *\n *", "\n", text)
+    return text.strip()[:_MAX_STATIC_CALL_CHAIN_CHARS]
+
+
+def static_call_chain_from_mapping(value: dict[str, Any]) -> str:
+    """Return the first usable chain under any accepted key."""
+    for key in _STATIC_CALL_CHAIN_KEYS:
+        chain = normalize_static_call_chain(value.get(key))
+        if chain:
+            return chain
+    return ""
+
+
+def call_chain_is_usable(value: str | None) -> bool:
+    """Whether a static call chain is worth putting in front of an agent.
+
+    This is a shape check, not a semantic proof: it requires at least two
+    frames and a caller-to-callee separator (or a stack-trace style frame
+    list).  An empty field, one function name, or placeholder prose is not a
+    usable chain.
+    """
+    text = normalize_static_call_chain(value)
+    if not text:
+        return False
+    frames = [
+        frame.strip()
+        for frame in re.split(r"\s*(?:->|→)\s*", text)
+        if frame.strip()
+    ]
+    if len(frames) >= 2:
+        return True
+    # A stack trace is also a call chain: "#0 main\n#1 parse\n#2 copy".
+    stack_lines = [
+        line.strip()
+        for line in text.splitlines()
+        if re.match(r"^#?\d+\s+\S", line.strip())
+    ]
+    return len(stack_lines) >= 2
+
+
 @dataclass
 class StaticFinding:
     """A source-level hypothesis produced by the static find phase.
@@ -115,6 +196,7 @@ class StaticFinding:
     candidate_id: str
     bug_class: str
     location: str
+    # Required caller-to-callee route from the external entry to the sink.
     static_call_chain: str
     entry_points: str
     attacker_controlled_data: str
@@ -135,6 +217,11 @@ class StaticFinding:
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
+    @property
+    def has_static_call_chain(self) -> bool:
+        """True when the candidate carries a usable external-entry-to-sink path."""
+        return call_chain_is_usable(self.static_call_chain)
+
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> StaticFinding:
         """Deserialize an agent-produced finding with conservative defaults.
@@ -143,6 +230,7 @@ class StaticFinding:
         Keeping the parser tolerant lets the dynamic phase decide whether a
         weak candidate is actually reachable instead of failing the whole run.
         """
+        raw_call_chain = static_call_chain_from_mapping(d)
         raw_confidence = d.get("confidence", 0.0)
         try:
             confidence = float(raw_confidence)
@@ -166,7 +254,7 @@ class StaticFinding:
             candidate_id=candidate_id or "candidate_unnamed",
             bug_class=str(d.get("bug_class") or "unknown"),
             location=str(d.get("location") or "unknown"),
-            static_call_chain=str(d.get("static_call_chain") or ""),
+            static_call_chain=raw_call_chain,
             entry_points=str(d.get("entry_points") or ""),
             attacker_controlled_data=str(d.get("attacker_controlled_data") or ""),
             reachability_evidence=str(d.get("reachability_evidence") or ""),

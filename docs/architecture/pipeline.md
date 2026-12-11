@@ -55,11 +55,15 @@ in the target's `config.yaml`.
 **Find.** The core part of the loop. Each run first starts a read-only
 static-analysis agent in its own network-isolated container. It reads the
 source and emits ranked `StaticFinding` candidates with an external entry
-point, call chain, reachability evidence, and a dynamic verification plan. A
-separate dynamic-validation agent consumes the highest-ranked candidate and
-emits a non-empty PoC artifact: `CrashArtifact` for sanitizer/crash targets or
-`LogicArtifact` for targets whose oracle is a semantic mismatch. Static
-candidates never enter `found_bugs.jsonl`; only a PoC with `<dup_check>` does.
+point, a concrete external-entry-to-sink static call chain, reachability
+evidence, and a dynamic verification plan. The call chain is a required field:
+if the first response omits it, the static phase runs one bounded, Read-only
+repair pass to fill it in before publishing the report, and the dynamic prompt
+surfaces it as the first route to verify. A separate dynamic-validation agent
+consumes the highest-ranked candidate and emits a non-empty PoC artifact:
+`CrashArtifact` for sanitizer/crash targets or `LogicArtifact` for targets
+whose oracle is a semantic mismatch. Static candidates never enter
+`found_bugs.jsonl`; only a PoC with `<dup_check>` does.
 
 Targets that opt into `probe_build` in `config.yaml` get a build channel on top
 of this. Before the hunt starts, a short instrumentation session reads the

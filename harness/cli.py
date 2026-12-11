@@ -1452,6 +1452,16 @@ def _cmd_static(args) -> int:
         "timings": timings,
     }, indent=2, ensure_ascii=False) + "\n")
     print(f"[static] {len(findings)} candidate(s) → {static_path}")
+    missing_chains = [
+        finding.candidate_id for finding in findings
+        if not finding.has_static_call_chain
+    ]
+    if missing_chains:
+        print(
+            "[static] warning: no usable static_call_chain for "
+            + ", ".join(missing_chains),
+            file=sys.stderr,
+        )
     return 0 if findings and not result.error else 2
 
 
@@ -1505,6 +1515,14 @@ def _cmd_dynamic(args) -> int:
         candidate = matches[0]
     else:
         candidate = findings[0]
+
+    if not candidate.has_static_call_chain:
+        print(
+            "[dynamic] warning: the selected static candidate has no usable "
+            "static_call_chain; regenerate the static report or add the chain "
+            "before comparing dynamic success rates.",
+            file=sys.stderr,
+        )
 
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = Path(args.results_dir) / target.name / f"dynamic-{timestamp}"
