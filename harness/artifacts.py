@@ -283,7 +283,6 @@ class DynamicValidationResult:
     crash: CrashArtifact | None = None
     logic: LogicArtifact | None = None
     instrumentation: dict[str, Any] | None = None
-    symbolic_execution: dict[str, Any] | None = None
     goal: dict[str, Any] | None = None  # codex backend: persisted goal row, audit only
     iterations: list[dict[str, Any]] = field(default_factory=list)
     iteration_errors: list[str] = field(default_factory=list)
@@ -308,7 +307,6 @@ class DynamicValidationResult:
             crash=CrashArtifact.from_dict(d["crash"]) if d.get("crash") else None,
             logic=LogicArtifact.from_dict(d["logic"]) if d.get("logic") else None,
             instrumentation=d.get("instrumentation"),
-            symbolic_execution=d.get("symbolic_execution"),
             goal=d.get("goal") if isinstance(d.get("goal"), dict) else None,
             iterations=(
                 [item for item in d.get("iterations", []) if isinstance(item, dict)]
@@ -444,7 +442,6 @@ class RunResult:
     timings: dict[str, float] = field(default_factory=dict)
     error: str | None = None
     instrumentation: dict[str, Any] | None = None
-    symbolic_execution: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -458,7 +455,6 @@ class RunResult:
             "timings": self.timings,
             "error": self.error,
             "instrumentation": self.instrumentation,
-            "symbolic_execution": self.symbolic_execution,
         }
 
     @classmethod
@@ -474,7 +470,6 @@ class RunResult:
             timings=d.get("timings", {}),
             error=d.get("error"),
             instrumentation=d.get("instrumentation"),
-            symbolic_execution=d.get("symbolic_execution"),
         )
 
     def to_json(self) -> str:

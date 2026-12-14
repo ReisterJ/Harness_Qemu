@@ -70,13 +70,10 @@ class TargetConfig:
     shm_size: str | None = None       # docker --shm-size
     memory_limit: str = "4g"          # docker --memory
     reattack_harness: str | None = None  # in-image script that runs every /poc/* and exits 1 on crash
-    coverage_binary_path: str | None = None  # prebuilt coverage build used for per-input execution feedback
-    coverage_objects: list[str] | None = None  # extra instrumented objects (shared libraries) for the lcov export
     # Opt-in probe build: the agent may rebuild an instrumented binary from a
     # working copy.  Absent means the build channel stays closed.
     probe_build: dict[str, Any] | None = field(default=None, repr=False)
     instrumentation: dict[str, Any] | None = field(default=None, repr=False)
-    symbolic_execution: dict[str, Any] | None = field(default=None, repr=False)
     manifest: dict[str, Any] | None = field(default=None, repr=False)
     docker_params: DockerParams | None = field(default=None, repr=False)
 
@@ -143,15 +140,6 @@ class TargetConfig:
             if instrumentation.get("default") is False:
                 instrumentation["default"] = "off"
 
-        symbolic_execution = cfg.get(
-            "symbolic_execution", {"default": "off", "providers": ["klee"]}
-        )
-        if symbolic_execution is False:
-            symbolic_execution = {"default": "off", "providers": []}
-        if not isinstance(symbolic_execution, dict):
-            raise ValueError("symbolic_execution must be a mapping")
-        symbolic_execution = dict(symbolic_execution)
-
         # Opt-in: absent disables the build channel entirely, so nothing in the
         # container advertises a runner that cannot serve requests.
         probe_build = cfg.get("probe_build")
@@ -198,71 +186,12 @@ class TargetConfig:
                     not isinstance(value, int) or isinstance(value, bool) or value < 1
                 ):
                     raise ValueError(f"probe_build.{key} must be a positive integer")
-        if symbolic_execution.get("default") is False:
-            symbolic_execution["default"] = "off"
-        symcc_config = symbolic_execution.get("symcc")
-        if symcc_config is not None:
-            if not isinstance(symcc_config, dict):
-                raise ValueError("symbolic_execution.symcc must be a mapping")
-            symcc_config = dict(symcc_config)
-            symbolic_execution["symcc"] = symcc_config
-            symcc_binary = symcc_config.get("binary_path")
-            if symcc_binary is not None and (
-                not isinstance(symcc_binary, str)
-                or not symcc_binary.startswith("/")
-                or "\x00" in symcc_binary
-            ):
-                raise ValueError(
-                    "symbolic_execution.symcc.binary_path must be an absolute container path"
-                )
-            symcc_args = symcc_config.get("program_args")
-            if symcc_args is not None and (
-                not isinstance(symcc_args, list)
-                or not symcc_args
-                or len(symcc_args) > 64
-                or not all(isinstance(arg, str) and "\x00" not in arg for arg in symcc_args)
-                or any(len(arg) > 4096 for arg in symcc_args)
-                or sum(arg.count("{input_file}") for arg in symcc_args) != 1
-                or any("{" in arg.replace("{input_file}", "") for arg in symcc_args)
-            ):
-                raise ValueError(
-                    "symbolic_execution.symcc.program_args must be a non-empty list "
-                    "of at most 64 strings containing {input_file} exactly once"
-                )
-
         if cfg.get("kind") == "dnr":
             raise ValueError(
                 f"target '{target_dir.name}' is a detection & response target "
                 "(kind: dnr), not a vuln-pipeline build target — see "
                 f"targets/{target_dir.name}/README.md for how to run it"
             )
-
-        coverage_binary_path = cfg.get("coverage_binary_path")
-        if coverage_binary_path is not None and (
-            not isinstance(coverage_binary_path, str)
-            or not coverage_binary_path.startswith("/")
-            or "\x00" in coverage_binary_path
-        ):
-            raise ValueError(
-                "coverage_binary_path must be an absolute container path"
-            )
-        coverage_objects_raw = cfg.get("coverage_objects")
-        coverage_objects: list[str] | None = None
-        if coverage_objects_raw is not None:
-            if not isinstance(coverage_objects_raw, list) or not coverage_objects_raw:
-                raise ValueError(
-                    "coverage_objects must be a non-empty list of absolute container paths"
-                )
-            for entry in coverage_objects_raw:
-                if (
-                    not isinstance(entry, str)
-                    or not entry.startswith("/")
-                    or "\x00" in entry
-                ):
-                    raise ValueError(
-                        "coverage_objects entries must be absolute container paths"
-                    )
-            coverage_objects = list(coverage_objects_raw)
 
         return cls(
             name=target_dir.name,
@@ -296,11 +225,8 @@ class TargetConfig:
                 "memory", "4g"
             ),
             reattack_harness=cfg.get("reattack_harness"),
-            coverage_binary_path=coverage_binary_path,
-            coverage_objects=coverage_objects,
             probe_build=probe_build,
             instrumentation=instrumentation,
-            symbolic_execution=symbolic_execution,
             manifest=manifest,
             docker_params=docker_params,
         )
@@ -321,12 +247,6 @@ class TargetConfig:
 
     def docker_run_params(self, phase: str) -> DockerRunParams:
         return self.docker_params.for_phase(phase) if self.docker_params else DockerRunParams()
-
-    @property
-    def symcc_runtime(self) -> dict[str, Any] | None:
-        """Prebuilt SymCC executable contract, if the target supplies one."""
-        config = (self.symbolic_execution or {}).get("symcc")
-        return dict(config) if isinstance(config, dict) else None
 
     def docker_build_params(self) -> DockerBuildParams:
         return self.docker_params.build if self.docker_params else DockerBuildParams()

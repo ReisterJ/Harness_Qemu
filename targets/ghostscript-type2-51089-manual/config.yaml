@@ -10,23 +10,3 @@ attack_surface: |
   A vulnerability is reported in Ghostscript's TYPE 2 charstring code due to
   insufficient operand stack checking. Treat this as an untrusted hypothesis
   and validate candidates against the clean target under ASAN.
-symbolic_execution:
-  default: off
-  providers:
-    - symcc
-  build_agent:
-    enabled: false
-  build:
-    source_root: /work/manual-symcc
-    working_dir: "{source_root}"
-    command: |
-      set -eu
-      mkdir -p "{build_root}"
-      cp "{source_root}/gstoraster_ps_fuzzer" "{build_root}/gstoraster_ps_fuzzer"
-      cp "{source_root}/libcups.so.2" "{build_root}/libcups.so.2"
-      cp "{source_root}/libcupsimage.so.2" "{build_root}/libcupsimage.so.2"
-      chmod 0555 "{build_root}/gstoraster_ps_fuzzer" "{build_root}/libcups.so.2" "{build_root}/libcupsimage.so.2"
-      test -x "{build_root}/gstoraster_ps_fuzzer"
-    binary_path: "{build_root}/gstoraster_ps_fuzzer"
-    timeout_s: 60
-    env: {}

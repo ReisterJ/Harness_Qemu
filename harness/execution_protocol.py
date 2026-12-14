@@ -16,10 +16,6 @@ REQUEST_ROOT = f"{PROTOCOL_ROOT}/requests"
 PENDING_ROOT = f"{PROTOCOL_ROOT}/pending"
 RESPONSE_ROOT = f"{PROTOCOL_ROOT}/responses"
 PROCESSED_ROOT = f"{PROTOCOL_ROOT}/processed"
-COVERAGE_ROOT = "/work/validation/coverage"
-RUNNER_PATH = "/work/validation/run-input"
-REQUEST_TEMPLATE_PATH = f"{PROTOCOL_ROOT}/request-template.json"
-README_PATH = f"{PROTOCOL_ROOT}/README.md"
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
 _SAFE_ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
@@ -138,95 +134,3 @@ def target_argv(binary_path: str, program_args: tuple[str, ...],
 
 def shell_argv(argv: list[str]) -> str:
     return " ".join(shlex.quote(item) for item in argv)
-
-
-def protocol_runner_script(wait_seconds: int = 1800) -> bytes:
-    """The `run-input` wrapper.
-
-    ``wait_seconds`` is how long the wrapper blocks for a response before
-    giving up with exit 124.  Callers pass a value derived from the phase
-    budget so the wrapper can never become the binding deadline; the
-    ``EXECUTION_PROTOCOL_WAIT_SECONDS`` environment variable still overrides it.
-    """
-    return b'''#!/bin/sh
-set -eu
-[ "$#" -eq 1 ] || { echo "usage: /work/validation/run-input REQUEST.json" >&2; exit 2; }
-request=$1
-case "$request" in /work/validation/execution/requests/*.json) ;; *) echo "request must be under execution/requests" >&2; exit 2;; esac
-[ -f "$request" ] || { echo "request does not exist: $request" >&2; exit 2; }
-name=$(basename "$request")
-case "$name" in *.json) id=${name%.json} ;; *) exit 2;; esac
-case "$id" in ''|*[!A-Za-z0-9_.-]*) echo "unsafe request id" >&2; exit 2;; esac
-mkdir -p /work/validation/execution/pending /work/validation/execution/responses /work/validation/execution/processed
-pending="/work/validation/execution/pending/$name"
-response="/work/validation/execution/responses/$name"
-processed="/work/validation/execution/processed/$name"
-if [ -f "$processed" ]; then
-  echo "request id already consumed; create a new request id for every candidate" >&2
-  exit 3
-fi
-[ ! -f "$pending" ] || cmp -s -- "$request" "$pending" || { echo "request id already pending" >&2; exit 3; }
-cp -- "$request" "$pending"
-wait_seconds=${EXECUTION_PROTOCOL_WAIT_SECONDS:-__WAIT_SECONDS__}
-elapsed=0
-while [ "$elapsed" -lt "$wait_seconds" ]; do
-  [ ! -f "$response" ] || { cat "$response"; exit 0; }
-  sleep 1; elapsed=$((elapsed + 1))
-done
-echo "execution protocol timed out waiting for $name" >&2
-exit 124
-'''.replace(b"__WAIT_SECONDS__", str(int(wait_seconds)).encode())
-
-
-def protocol_template(default_args: list[str] | None = None) -> bytes:
-    return (json.dumps({
-        "schema_version": 1,
-        "request_id": "round-001",
-        "input_path": f"{INPUT_ROOT}/candidate.bin",
-        "program_args": default_args or ["{input_file}"],
-        "timeout_s": 120,
-        "env": {},
-    }, indent=2, ensure_ascii=False) + "\n").encode()
-
-
-def protocol_readme(*, symbolic_enabled: bool, coverage_enabled: bool = False) -> bytes:
-    symbolic = (
-        "The Harness also runs this same input through the configured prebuilt SymCC binary, "
-        "then replays generated inputs on the ordinary target. Treat those results as feedback, not proof."
-        if symbolic_enabled else "Only the ordinary target is run."
-    )
-    coverage = (
-        "\nEvery response also carries a `coverage` block: the Harness runs your input through a\n"
-        "coverage build of the same target (no ASan, so `clean` stays the crash oracle) and reports\n"
-        "which source lines and functions that input executed, how many of them are new to this\n"
-        "session (`new_lines`, `new_functions`, per-file detail in `top_new_files`), and the\n"
-        "cumulative totals.\n"
-        "\n"
-        "`coverage.focus` is the target point. It tracks the function(s) the static report names:\n"
-        "`hits` for this input, `session_hits` across the session, and how many of the function's\n"
-        "lines ran (`lines_hit` / `lines_in_function`). An input only counts as progress towards\n"
-        "the candidate once its `focus[].status` is `hit`.\n"
-        "\n"
-        "The full report is kept inside the container: `coverage.report.lcov` lists every\n"
-        "`SF:`/`FN:`/`FNDA:`/`DA:` record for this input, so you can query anything the summary\n"
-        "does not cover, e.g.\n"
-        "\n"
-        "    grep -n 'FN:376,\\|FNDA:.*mrb_env_unshare' /work/validation/coverage/round-001.lcov\n"
-        "    sed -n '/^SF:.*src\\/vm.c$/,/end_of_record/p' /work/validation/coverage/round-001.lcov\n"
-        "\n"
-        "Coverage is an observation, not a verdict: it never gates a request or a submission.\n"
-        if coverage_enabled else ""
-    )
-    return f'''# Dynamic execution protocol
-
-Put each candidate below `{INPUT_ROOT}/`, create a JSON request below
-`{REQUEST_ROOT}/round-NNN.json`, then run:
-
-    {RUNNER_PATH} {REQUEST_ROOT}/round-001.json
-
-The request uses `schema_version`, a fresh unique `request_id`, `input_path`,
-`program_args` (with `{{input_file}}` exactly once), and optional `timeout_s`/`env`.
-The Harness owns the executable selection and execution. {symbolic}
-{coverage}Request ids are single-use; use a fresh id for every candidate. Reproduce the final PoC through the
-ordinary target and satisfy the normal crash-result contract.
-'''.encode()

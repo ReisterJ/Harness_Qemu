@@ -39,7 +39,6 @@ class FindPhaseResult:
     static_findings: list[StaticFinding] = field(default_factory=list)
     dynamic_result: DynamicValidationResult | None = None
     instrumentation: dict | None = None
-    symbolic_execution: dict | None = None
     static_parse_error: str | None = None
 
     def __iter__(self):
@@ -68,8 +67,7 @@ async def run_find(
     dynamic_result_path: str | None = None,
     instrumentation: str | None = None,
     instrumentation_result_path: str | None = None,
-    symbolic_execution: str | None = None,
-    symbolic_execution_result_path: str | None = None,
+    execution_protocol_result_path: str | None = None,
 ) -> FindPhaseResult:
     """Run static analysis followed by dynamic validation.
 
@@ -163,8 +161,7 @@ async def run_find(
         max_resume_attempts=max_resume_attempts,
         instrumentation=instrumentation,
         instrumentation_result_path=instrumentation_result_path,
-        symbolic_execution=symbolic_execution,
-        symbolic_execution_result_path=symbolic_execution_result_path,
+        execution_protocol_result_path=execution_protocol_result_path,
         crash_result_path=(
             str(Path(dynamic_result_path).with_name("crash-result.xml"))
             if dynamic_result_path else None
@@ -197,7 +194,6 @@ async def run_find(
         static_findings=findings,
         dynamic_result=dynamic_result,
         instrumentation=dynamic_result.instrumentation,
-        symbolic_execution=dynamic_result.symbolic_execution,
         static_parse_error=parse_error,
     )
 

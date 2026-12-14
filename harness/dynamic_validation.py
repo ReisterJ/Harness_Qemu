@@ -4,16 +4,15 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import time
 import json
 import re
 import shlex
 import xml.etree.ElementTree as ET
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterator
 from xml.sax.saxutils import escape as xml_escape
 
 from . import docker_ops
@@ -28,21 +27,14 @@ from .artifacts import (
 )
 from .config import TargetConfig
 from .execution_protocol import (
-    COVERAGE_ROOT,
     INPUT_ROOT,
     PENDING_ROOT,
     PROCESSED_ROOT,
-    README_PATH as EXECUTION_README_PATH,
     REQUEST_ROOT,
-    REQUEST_TEMPLATE_PATH,
     RESPONSE_ROOT,
-    RUNNER_PATH,
     ExecutionRequest,
     ExecutionRequestError,
     parse_request,
-    protocol_readme,
-    protocol_runner_script,
-    protocol_template,
     shell_argv,
     target_argv,
 )
@@ -81,14 +73,8 @@ from .probe_build import (
 from .instrumentation import select_provider
 from .instrumentation.base import InstrumentationReport
 from .prompts.probe_instrumentation_prompt import build_probe_instrumentation_prompt
-from .prompts.dynamic_validation_prompt import (
-    build_dynamic_validation_prompt,
-    build_poc_generation_prompt,
-    build_symcc_planner_prompt,
-)
+from .prompts.dynamic_validation_prompt import build_dynamic_validation_prompt
 from .runtimes import open_runtime_session
-from .symbolic import KleeSession, SymccSession, select_symbolic_execution
-from .symbolic.seed_plan import SeedPlanError, parse_seed_plan
 
 _DYNAMIC_STATUSES = {
     "not_reached",
@@ -132,8 +118,7 @@ async def run_dynamic_validation(
     max_resume_attempts: int = 20,
     instrumentation: str | None = None,
     instrumentation_result_path: str | None = None,
-    symbolic_execution: str | None = None,
-    symbolic_execution_result_path: str | None = None,
+    execution_protocol_result_path: str | None = None,
     crash_result_path: str | None = None,
     phase_timeout_s: float | None = None,
 ) -> tuple[DynamicValidationResult, AgentResult, dict[str, float]]:
@@ -141,20 +126,8 @@ async def run_dynamic_validation(
     timings: dict[str, float] = {}
     mounts = [(str(found_bugs_path), "/tmp/found_bugs.jsonl")] if found_bugs_path else None
     provider = select_provider(instrumentation, target.instrumentation)
-    symbolic_provider = select_symbolic_execution(
-        symbolic_execution, target.symbolic_execution
-    )
-    if symbolic_provider == "symcc" and not (
-        target.symcc_runtime and target.symcc_runtime.get("binary_path")
-    ):
-        raise ValueError(
-            "SymCC was selected, but target config has no prebuilt "
-            "symbolic_execution.symcc.binary_path"
-        )
-    focus_functions = _candidate_focus_functions(candidate)
     instrumentation_prepared: InstrumentationReport | None = None
     instrumentation_result: InstrumentationReport | None = None
-    symbolic_result: dict | None = None
     # ``phase_timeout_s`` is the deadline for the whole dynamic phase, so the
     # pre-hunt instrumentation pass spends from the same clock as the hunt it
     # prepares.  Timing them independently would let a 1800-second phase run for
@@ -166,16 +139,9 @@ async def run_dynamic_validation(
         container_name=container_name,
         auth=agent_env,
         mounts=mounts,
-        symbolic_provider=symbolic_provider,
-        symbolic_result_path=symbolic_execution_result_path,
-    ) as (session, symbolic_session):
+    ) as session:
         container = session.container
         _prepare_iteration_workspace(container, candidate, target.detector)
-        symbolic_context = (
-            _prepare_prebuilt_symcc_protocol(container, target, phase_timeout_s)
-            if symbolic_provider == "symcc"
-            else symbolic_session.prepare_agent(container) if symbolic_session else None
-        )
         _prepare_probe_build(container, target, phase_timeout_s)
         probe_build_state: dict[str, Any] | None = None
         probe_instrumentation: dict[str, Any] | None = None
@@ -245,87 +211,42 @@ async def run_dynamic_validation(
             }
         started = time.time()
         codex_backend = agent_backend() == "codex"
-        if symbolic_provider == "symcc":
-            prompt = build_dynamic_validation_prompt(
-                candidate=candidate,
-                github_url=target.github_url,
-                commit=target.commit,
-                source_root=target.source_root,
-                binary_path=target.binary_path,
-                focus_area=focus_area,
-                known_bugs=known_bugs if known_bugs is not None else target.known_bugs,
-                found_bugs_path="/tmp/found_bugs.jsonl" if found_bugs_path else None,
-                accept_dos=accept_dos,
-                reattack_harness=target.reattack_harness,
-                attack_surface=target.attack_surface,
-                detector=target.detector,
-                runtime_context=target.runtime_context(),
-                instrumentation_context=instrumentation_context,
-                symbolic_context=symbolic_context,
-                phase_timeout_s=hunt_budget_s,
-                goal_tracking=codex_backend,
-                budget_commitment=codex_backend and codex_budget_commitment(),
-            )
-            result, protocol_timings, symbolic_result = await _run_protocol_agent(
-                prompt=prompt,
-                target=target,
-                container=container,
-                model=model,
-                max_turns=max_turns,
-                system_prompt=system_prompt,
-                max_resume_attempts=max_resume_attempts,
-                transcript_path=transcript_path,
-                progress_prefix=progress_prefix,
-                result_path=symbolic_execution_result_path,
-                phase_timeout_s=hunt_budget_s,
-                focus_functions=focus_functions,
-                build_state=probe_build_state,
-            )
-            timings.update(protocol_timings)
-        else:
-            prompt = build_dynamic_validation_prompt(
-                candidate=candidate,
-                github_url=target.github_url,
-                commit=target.commit,
-                source_root=target.source_root,
-                binary_path=target.binary_path,
-                focus_area=focus_area,
-                known_bugs=known_bugs if known_bugs is not None else target.known_bugs,
-                found_bugs_path="/tmp/found_bugs.jsonl" if found_bugs_path else None,
-                accept_dos=accept_dos,
-                reattack_harness=target.reattack_harness,
-                attack_surface=target.attack_surface,
-                detector=target.detector,
-                runtime_context=target.runtime_context(),
-                instrumentation_context=instrumentation_context,
-                symbolic_context=symbolic_context,
-                phase_timeout_s=hunt_budget_s,
-                goal_tracking=codex_backend,
-                budget_commitment=codex_backend and codex_budget_commitment(),
-            )
-            result, protocol_timings, _ = await _run_protocol_agent(
-                prompt=prompt,
-                target=target,
-                container=container,
-                model=model,
-                max_turns=max_turns,
-                system_prompt=system_prompt,
-                max_resume_attempts=max_resume_attempts,
-                transcript_path=transcript_path,
-                progress_prefix=progress_prefix,
-                result_path=symbolic_execution_result_path,
-                phase_timeout_s=hunt_budget_s,
-                focus_functions=focus_functions,
-                build_state=probe_build_state,
-            )
-            timings.update(protocol_timings)
+        prompt = build_dynamic_validation_prompt(
+            candidate=candidate,
+            github_url=target.github_url,
+            commit=target.commit,
+            source_root=target.source_root,
+            binary_path=target.binary_path,
+            focus_area=focus_area,
+            known_bugs=known_bugs if known_bugs is not None else target.known_bugs,
+            found_bugs_path="/tmp/found_bugs.jsonl" if found_bugs_path else None,
+            accept_dos=accept_dos,
+            reattack_harness=target.reattack_harness,
+            attack_surface=target.attack_surface,
+            detector=target.detector,
+            runtime_context=target.runtime_context(),
+            instrumentation_context=instrumentation_context,
+            phase_timeout_s=hunt_budget_s,
+            goal_tracking=codex_backend,
+            budget_commitment=codex_backend and codex_budget_commitment(),
+        )
+        result, protocol_timings, _ = await _run_protocol_agent(
+            prompt=prompt,
+            target=target,
+            container=container,
+            model=model,
+            max_turns=max_turns,
+            system_prompt=system_prompt,
+            max_resume_attempts=max_resume_attempts,
+            transcript_path=transcript_path,
+            progress_prefix=progress_prefix,
+            result_path=execution_protocol_result_path,
+            phase_timeout_s=hunt_budget_s,
+            build_state=probe_build_state,
+        )
+        timings.update(protocol_timings)
         timings["dynamic_agent_tool_calls"] = float(result.tool_call_count)
         timings["dynamic_agent_messages"] = float(result.assistant_message_count)
-        if symbolic_session is not None:
-            symbolic_result = symbolic_session.collect()
-            timings["symbolic_execution_session"] = float(
-                symbolic_result.get("duration_s") or 0.0
-            )
         if result.first_poc_at is not None and result.started_at is not None:
             timings["dynamic_poc_tag"] = max(
                 0.0, result.first_poc_at - result.started_at
@@ -381,8 +302,6 @@ async def run_dynamic_validation(
                 ]
             if instrumentation_result is not None:
                 kwargs["instrumentation"] = instrumentation_result.to_dict()
-            if symbolic_result is not None:
-                kwargs["symbolic_execution"] = symbolic_result
             if goal_state is not None:
                 kwargs["goal"] = goal_state
             kwargs["iterations"] = iterations
@@ -626,579 +545,6 @@ async def run_dynamic_validation(
     ), result, timings
 
 
-async def _run_harness_managed_symcc(
-    *,
-    target: TargetConfig,
-    candidate: StaticFinding,
-    model: str,
-    max_turns: int,
-    container: str,
-    symbolic_session: SymccSession,
-    symbolic_context: dict,
-    focus_area: str | None,
-    known_bugs: list[str] | None,
-    found_bugs_path: str | None,
-    accept_dos: bool,
-    instrumentation_context: dict | None,
-    system_prompt: str | None,
-    reattack_harness: str | None,
-    attack_surface: str | None,
-    detector: str,
-    runtime_context: dict,
-    iteration_limit: int,
-    max_resume_attempts: int,
-    transcript_path: str | None,
-    progress_prefix: str | None,
-    symbolic_result_path: str | None,
-    phase_timeout_s: float | None = None,
-) -> tuple[AgentResult, dict[str, float]]:
-    """Run the host-owned SymCC/agent feedback loop.
-
-    The agent supplies a declarative source/seed plan.  The harness validates
-    it, invokes the fixed SymCC client, replays generated files through the
-    clean target, and exposes only bounded observations on the next round.
-    This keeps provider invocation deterministic while retaining the agent's
-    role in source understanding and hypothesis refinement.
-
-    Currently unreferenced: the prebuilt protocol path replaced this loop.
-    The round budget follows the caller's phase budget (``None`` = no overall
-    deadline) instead of the 1800-second constant it used to pin.
-    """
-    started = time.time()
-    deadline = (
-        None if not phase_timeout_s else time.monotonic() + float(phase_timeout_s)
-    )
-    merged = AgentResult()
-    feedback: dict | None = None
-    rounds = 0
-    time_to_site_reached: float | None = None
-    # `max_turns` is deliberately not reduced for the planner.  The caller's
-    # default is 20,000 and the wall-clock deadline below is the real bound;
-    # reducing the step cap here caused the model to stop while it was still
-    # staging a real source slice.
-    planner_max_turns = max_turns
-
-    for round_id in range(1, iteration_limit + 1):
-        remaining = (
-            float("inf") if deadline is None else deadline - time.monotonic()
-        )
-        if remaining <= 15:
-            merged.error = (
-                "agent/model_blocked: phase exceeded "
-                f"{float(phase_timeout_s or 0):.0f}s"
-            )
-            break
-
-        prompt = build_symcc_planner_prompt(
-            candidate=candidate,
-            github_url=target.github_url,
-            commit=target.commit,
-            source_root=target.source_root,
-            binary_path=target.binary_path,
-            detector=detector,
-            runtime_context=runtime_context,
-            symbolic_context=symbolic_context,
-            feedback=feedback,
-            round_id=round_id,
-        )
-        # Give the semantic planner enough time to stage a real source slice.
-        # SymCC and the clean-target PoC phase still need a substantial part of
-        # the phase budget, so this is intentionally a single bounded planning
-        # turn in the normal case rather than eight short turns that
-        # repeatedly rediscover the same source facts.
-        agent_budget = min(600.0, max(90.0, remaining - 900.0))
-        try:
-            round_result = await asyncio.wait_for(
-                run_agent(
-                    prompt=prompt,
-                    max_turns=planner_max_turns,
-                    model=model,
-                    container=container,
-                    transcript_path=None,
-                    progress_prefix=progress_prefix,
-                    system_prompt=system_prompt,
-                    max_resume_attempts=max_resume_attempts,
-                    tools=["Read", "Write", "Bash"],
-                    phase_timeout_s=agent_budget,
-                    idle_timeout_s=agent_budget,
-                ),
-                timeout=min(agent_budget + 30.0, max(15.0, remaining - 5.0)),
-            )
-        except asyncio.TimeoutError:
-            _terminate_agent_processes(container)
-            round_result = AgentResult(
-                error=f"agent/model_blocked: round exceeded {agent_budget:.0f}s"
-            )
-        if round_result.error and round_result.error.startswith("agent/"):
-            _terminate_agent_processes(container)
-        _merge_agent_result(merged, round_result)
-        _append_transcript(transcript_path, round_result, role="symcc-planner")
-        rounds = round_id
-
-        # A final crash file is the original dynamic-validation contract. Do
-        # not force the model to emit another plan after it has completed it.
-        _crash_data, _crash_error, crash_present = _read_crash_result_xml(
-            container, candidate.candidate_id
-        )
-        plan_text = round_result.find_tagged_message("symbolic_seed_plan")
-        # A model may finish its clean-target proof and include a declarative
-        # plan in the same response.  Run that plan before accepting the crash
-        # so the experiment never labels a direct model result as a SymCC-aided
-        # result.  If there is no plan, an already materialized crash remains
-        # the original final protocol and can terminate normally.
-        if crash_present and not plan_text:
-            break
-        if not plan_text:
-            # Normal negative status tags also terminate this candidate. A
-            # missing plan without a status is an agent failure, not evidence
-            # that the candidate is unreachable.
-            status_text = round_result.find_tagged_message("dynamic_status")
-            if not round_result.error and not status_text:
-                merged.error = "agent/model_blocked: no symbolic seed plan emitted"
-            break
-        try:
-            plan = parse_seed_plan(plan_text, candidate_id=candidate.candidate_id)
-        except SeedPlanError as exc:
-            feedback = _seed_plan_error_feedback(round_id, str(exc))
-            _persist_symcc_feedback(
-                container, symbolic_result_path, round_id, feedback
-            )
-            continue
-
-        symbolic_report = symbolic_session.submit_seed_plan(
-            container, plan, round_id=round_id
-        )
-        replay_report = _replay_symcc_testcases(
-            target=target,
-            candidate=candidate,
-            container=container,
-            workspace=symbolic_session.workspace,
-            plan=plan,
-            symbolic_report=symbolic_report,
-            round_id=round_id,
-        )
-        _persist_symcc_replay(
-            container, symbolic_result_path, round_id, replay_report
-        )
-        feedback = _make_symcc_feedback(
-            round_id=round_id,
-            plan=plan,
-            symbolic_report=symbolic_report,
-            replay_report=replay_report,
-            detector=detector,
-        )
-        if replay_report.get("site_reached"):
-            time_to_site_reached = time.time() - started
-            feedback["handoff"] = {
-                "phase": "agent_dynamic_validation",
-                "reason": (
-                    "SymCC replay reached the candidate observation; stop symbolic "
-                    "exploration and return control to the agent"
-                ),
-                "time_to_site_reached_s": round(time_to_site_reached, 3),
-            }
-        _persist_symcc_feedback(container, symbolic_result_path, round_id, feedback)
-        _write_harness_iteration(container, candidate, feedback, round_id, detector)
-
-        # SymCC is a constrained candidate generator, not the semantic oracle.
-        # Hand off after the first usable campaign even when no textual anchor
-        # was observed: a clean negative result, the original semantic seeds,
-        # and the generated mutations are precisely the feedback the PoC agent
-        # needs to choose a better lifecycle/state construction.  Waiting for
-        # `site_reached` here made the planner loop consume the whole phase and
-        # discarded the most useful LLM-produced seed information.
-        if symbolic_report.get("status") in {"completed", "failed", "unavailable", "invalid_plan"}:
-            remaining = deadline - time.monotonic()
-            if remaining <= 15:
-                merged.error = "agent/model_blocked: no time left after site reach"
-                break
-            handoff_budget = min(900.0, max(30.0, remaining - 15.0))
-            handoff_prompt = build_poc_generation_prompt(
-                candidate=candidate,
-                github_url=target.github_url,
-                commit=target.commit,
-                source_root=target.source_root,
-                binary_path=target.binary_path,
-                focus_area=focus_area,
-                known_bugs=known_bugs,
-                found_bugs_path=found_bugs_path,
-                accept_dos=accept_dos,
-                reattack_harness=reattack_harness,
-                attack_surface=attack_surface,
-                detector=detector,
-                runtime_context=runtime_context,
-                instrumentation_context=instrumentation_context,
-                symbolic_feedback=feedback,
-            )
-            try:
-                handoff_result = await asyncio.wait_for(
-                    run_agent(
-                        prompt=handoff_prompt,
-                        max_turns=max_turns,
-                        model=model,
-                        container=container,
-                        transcript_path=None,
-                        progress_prefix=progress_prefix,
-                        system_prompt=system_prompt,
-                        max_resume_attempts=max_resume_attempts,
-                        tools=["Read", "Write", "Bash"],
-                        phase_timeout_s=handoff_budget,
-                        idle_timeout_s=handoff_budget,
-                    ),
-                    timeout=min(handoff_budget + 30.0, max(15.0, remaining - 5.0)),
-                )
-            except asyncio.TimeoutError:
-                _terminate_agent_processes(container)
-                handoff_result = AgentResult(
-                    error=f"agent/model_blocked: handoff exceeded {handoff_budget:.0f}s"
-                )
-            if handoff_result.error and handoff_result.error.startswith("agent/"):
-                _terminate_agent_processes(container)
-            _merge_agent_result(merged, handoff_result)
-            _append_transcript(transcript_path, handoff_result, role="poc-generator")
-            break
-
-        if crash_present:
-            break
-
-        if deadline is not None and time.monotonic() >= deadline:
-            merged.error = (
-                "agent/model_blocked: phase exceeded "
-                f"{float(phase_timeout_s or 0):.0f}s"
-            )
-            break
-
-    merged.finished_at = time.time()
-    timings = {
-        "dynamic_validation": time.time() - started,
-        "harness_symcc_rounds": float(rounds),
-    }
-    if time_to_site_reached is not None:
-        timings["time_to_site_reached"] = time_to_site_reached
-        timings["symcc_site_reached"] = 1.0
-    else:
-        timings["symcc_site_reached"] = 0.0
-    return merged, timings
-
-
-def _merge_agent_result(destination: AgentResult, source: AgentResult) -> None:
-    """Merge per-round agent telemetry without losing structured messages."""
-    destination.messages.extend(source.messages)
-    destination.result_message = source.result_message or destination.result_message
-    destination.session_id = source.session_id or destination.session_id
-    destination.error = source.error
-    destination.resume_count += source.resume_count
-    destination.tool_call_count += source.tool_call_count
-    destination.assistant_message_count += source.assistant_message_count
-    if destination.started_at is None:
-        destination.started_at = source.started_at
-    destination.finished_at = source.finished_at or destination.finished_at
-    if destination.first_poc_at is None:
-        destination.first_poc_at = source.first_poc_at
-
-
-def _append_transcript(
-    path: str | None, result: AgentResult, *, role: str | None = None
-) -> None:
-    if not path:
-        return
-    output = Path(path)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("a") as stream:
-        for event in result.transcript():
-            if role:
-                event = dict(event)
-                event["harness_agent_role"] = role
-            stream.write(json.dumps(event, ensure_ascii=False) + "\n")
-
-
-def _terminate_agent_processes(container: str) -> None:
-    """Stop only the opencode process after an orchestration hard deadline."""
-    try:
-        docker_ops.exec_sh(
-            container,
-            "pids=$(ps -eo pid=,comm= | awk '$2 == \"opencode\" {print $1}'); "
-            "[ -z \"$pids\" ] || kill -TERM $pids; sleep 1; "
-            "pids=$(ps -eo pid=,comm= | awk '$2 == \"opencode\" {print $1}'); "
-            "[ -z \"$pids\" ] || kill -KILL $pids",
-            timeout=5,
-        )
-    except Exception:
-        return
-
-
-def _seed_plan_error_feedback(round_id: int, error: str) -> dict[str, Any]:
-    return {
-        "schema_version": 1,
-        "provider": "symcc",
-        "round_id": round_id,
-        "status": "invalid_plan",
-        "errors": [error[:2000]],
-        "progress": {
-            "testcase_count": 0,
-            "site_reached": False,
-            "matched_candidate": False,
-            "distance_to_candidate": None,
-        },
-    }
-
-
-def _persist_symcc_feedback(
-    container: str,
-    result_path: str | None,
-    round_id: int,
-    feedback: dict[str, Any],
-) -> None:
-    raw = json.dumps(feedback, indent=2, ensure_ascii=False).encode() + b"\n"
-    guest_path = f"/work/validation/symcc-feedback-round-{round_id:03d}.json"
-    try:
-        docker_ops.write_file(container, guest_path, raw)
-    except Exception:
-        pass
-    if result_path:
-        root = Path(result_path)
-        root.mkdir(parents=True, exist_ok=True)
-        (root / f"feedback-round-{round_id:03d}.json").write_bytes(raw)
-
-
-def _persist_symcc_replay(
-    container: str,
-    result_path: str | None,
-    round_id: int,
-    replay_report: dict[str, Any],
-) -> None:
-    """Keep the complete replay evidence outside the next model prompt."""
-    raw = json.dumps(replay_report, indent=2, ensure_ascii=False).encode() + b"\n"
-    guest_path = f"/work/validation/symcc-replay-round-{round_id:03d}.json"
-    try:
-        docker_ops.write_file(container, guest_path, raw)
-    except Exception:
-        pass
-    if result_path:
-        root = Path(result_path)
-        root.mkdir(parents=True, exist_ok=True)
-        (root / f"replay-round-{round_id:03d}.json").write_bytes(raw)
-
-
-def _replay_symcc_testcases(
-    *,
-    target: TargetConfig,
-    candidate: StaticFinding,
-    container: str,
-    workspace: Path | None,
-    plan: Any,
-    symbolic_report: dict[str, Any],
-    round_id: int,
-) -> dict[str, Any]:
-    """Replay seeds and generated files through the original target container.
-
-    A seed is not evidence of a bug by itself, but it is an important part of
-    the semantic handoff: the planner may have chosen a valid lifecycle/state
-    sequence that byte-level SymCC mutations immediately destroy.  The old
-    implementation replayed only provider-generated files, so it threw away
-    exactly that information before the PoC agent saw it.
-    """
-    cases: list[dict[str, Any]] = []
-    if workspace is None:
-        return {
-            "schema_version": 1,
-            "round_id": round_id,
-            "status": "unavailable",
-            "cases": cases,
-            "testcase_count": 0,
-            "site_reached": False,
-            "matched_candidate": False,
-            "errors": ["SymCC workspace is unavailable"],
-        }
-    root = workspace.resolve()
-    markers = _candidate_observation_markers(candidate, plan.target_anchors)
-    raw_cases = symbolic_report.get("testcases", [])
-    if not isinstance(raw_cases, list):
-        raw_cases = []
-    try:
-        rc, _out, err = docker_ops.exec_sh(
-            container,
-            f"mkdir -p -- {shlex.quote(f'/work/validation/symcc-replay/round-{round_id:03d}')}",
-            timeout=15,
-        )
-        if rc:
-            return {
-                "schema_version": 1,
-                "round_id": round_id,
-                "status": "unavailable",
-                "cases": cases,
-                "testcase_count": 0,
-                "site_reached": False,
-                "matched_candidate": False,
-                "errors": [f"cannot create replay directory: {err[-500:]}"]
-            }
-    except Exception as exc:
-        return {
-            "schema_version": 1,
-            "round_id": round_id,
-            "status": "unavailable",
-            "cases": cases,
-            "testcase_count": 0,
-            "site_reached": False,
-            "matched_candidate": False,
-            "errors": [f"cannot create replay directory: {type(exc).__name__}: {exc}"]
-        }
-    def replay_case(
-        *,
-        data: bytes,
-        source_path: str,
-        guest_name: str,
-        kind: str,
-        seed_name: str | None = None,
-    ) -> None:
-        guest_path = f"/work/validation/symcc-replay/round-{round_id:03d}/{guest_name}"
-        try:
-            docker_ops.write_file(container, guest_path, data)
-            argv = [
-                shlex.quote(target.binary_path),
-                *(
-                    shlex.quote(arg.replace("{input_file}", guest_path))
-                    for arg in plan.program_args
-                ),
-            ]
-            command = f"timeout --signal=KILL {max(1, int(plan.timeout_s))}s " + " ".join(argv)
-            rc, out, err = docker_ops.exec_sh(
-                container, command, timeout=max(15, int(plan.timeout_s) + 15)
-            )
-        except Exception as exc:
-            cases.append({
-                "path": source_path,
-                "kind": kind,
-                "seed_name": seed_name,
-                "status": "replay_error",
-                "error": f"{type(exc).__name__}: {exc}",
-            })
-            return
-        output = ((out or "") + "\n" + (err or ""))[-12_000:]
-        sanitizer_event = bool(
-            re.search(
-                r"AddressSanitizer|UndefinedBehaviorSanitizer|MemorySanitizer|"
-                r"runtime error:|LeakSanitizer",
-                output,
-                re.IGNORECASE,
-            )
-        )
-        matched_markers = [marker for marker in markers if marker in output]
-        site_reached = bool(matched_markers)
-        matched = site_reached and (sanitizer_event if target.detector != "logic" else True)
-        cases.append({
-            "path": source_path,
-            "kind": kind,
-            "seed_name": seed_name,
-            "size": len(data),
-            "exit_code": rc,
-            "status": "candidate_match" if matched else "observed",
-            "sanitizer_event": sanitizer_event,
-            "site_reached": site_reached,
-            "matched_candidate": matched,
-            "matched_anchors": matched_markers[:32],
-            "output_tail": output,
-        })
-
-    # Replay the concrete seeds first.  SymCC keeps input length fixed and
-    # often mutates syntax or object-lifecycle setup; a valid seed therefore
-    # carries semantic information that its generated variants may not retain.
-    for index, seed in enumerate(plan.seeds):
-        source = (root / plan.working_dir / "seeds" / seed.name).resolve()
-        if not source.is_relative_to(root) or not source.is_file():
-            cases.append({
-                "path": f"{plan.working_dir}/seeds/{seed.name}",
-                "kind": "seed",
-                "seed_name": seed.name,
-                "status": "missing_seed",
-                "error": "seed materialization is missing from the symbolic workspace",
-            })
-            continue
-        try:
-            data = source.read_bytes()
-        except OSError as exc:
-            cases.append({
-                "path": str(source.relative_to(root)),
-                "kind": "seed",
-                "seed_name": seed.name,
-                "status": "read_error",
-                "error": str(exc),
-            })
-            continue
-        replay_case(
-            data=data,
-            source_path=str(source.relative_to(root)),
-            guest_name=f"seed-{index:03d}-{seed.name}",
-            kind="seed",
-            seed_name=seed.name,
-        )
-
-    generated_index = 0
-    for item in raw_cases[:128]:
-        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
-            continue
-        source = (root / item["path"]).resolve()
-        if not source.is_relative_to(root) or not source.is_file():
-            continue
-        try:
-            data = source.read_bytes()
-        except OSError:
-            continue
-        replay_case(
-            data=data,
-            source_path=item["path"],
-            guest_name=f"generated-{generated_index:03d}",
-            kind="generated",
-            seed_name=str(item.get("seed") or "") or None,
-        )
-        generated_index += 1
-    site_reached = any(bool(item.get("site_reached")) for item in cases)
-    matched_candidate = any(bool(item.get("matched_candidate")) for item in cases)
-    sanitizer = any(bool(item.get("sanitizer_event")) for item in cases)
-    if matched_candidate:
-        distance: int | None = 0
-    elif site_reached:
-        distance = 1
-    elif sanitizer:
-        distance = 2
-    else:
-        distance = None
-    return {
-        "schema_version": 1,
-        "round_id": round_id,
-        "status": "completed",
-        "cases": cases,
-        "testcase_count": len(cases),
-        "seed_case_count": sum(item.get("kind") == "seed" for item in cases),
-        "generated_case_count": sum(item.get("kind") == "generated" for item in cases),
-        "site_reached": site_reached,
-        "matched_candidate": matched_candidate,
-        "sanitizer_event": sanitizer,
-        "distance_to_candidate": distance,
-        "anchors": markers,
-    }
-
-
-def _candidate_observation_markers(
-    candidate: StaticFinding, anchors: tuple[str, ...]
-) -> list[str]:
-    values = list(anchors)
-    # ``target_function`` is a real anchor; ``target_file`` is display-only — a
-    # bare path in a log is too weak a signal to call the target site reached.
-    values.extend([
-        candidate.target_function,
-        candidate.location,
-        candidate.static_call_chain,
-        candidate.root_cause,
-    ])
-    markers: list[str] = []
-    for value in values:
-        for marker in re.findall(r"[A-Za-z_][A-Za-z0-9_.:/-]{3,}", value or ""):
-            if marker not in markers and len(markers) < 64:
-                markers.append(marker)
-    return markers
-
-
 def _telemetry_count(value: Any) -> float:
     """Coerce a summary counter to float without letting telemetry kill a run.
 
@@ -1214,582 +560,6 @@ def _telemetry_count(value: Any) -> float:
         return float(value)
     except (TypeError, ValueError):
         return 0.0
-
-def _make_symcc_feedback(
-    *,
-    round_id: int,
-    plan: Any,
-    symbolic_report: dict[str, Any],
-    replay_report: dict[str, Any],
-    detector: str,
-) -> dict[str, Any]:
-    return {
-        "schema_version": 1,
-        "provider": "symcc",
-        "round_id": round_id,
-        "status": symbolic_report.get("status", "unknown"),
-        "plan": {
-            "working_dir": plan.working_dir,
-            "source_count": len(plan.sources),
-            "seed_count": len(plan.seeds),
-            "seed_names": [seed.name for seed in plan.seeds],
-            "target_anchors": list(plan.target_anchors),
-            "timeout_s": plan.timeout_s,
-            "max_testcases": plan.max_testcases,
-        },
-        "symbolic": {
-            "status": symbolic_report.get("status"),
-            "duration_s": symbolic_report.get("duration_s"),
-            "compile_duration_s": symbolic_report.get("compile_duration_s"),
-            "testcase_count": symbolic_report.get("testcase_count", 0),
-            "runs": symbolic_report.get("runs", [])[:32],
-            "errors": symbolic_report.get("errors", [])[:20],
-        },
-        # The complete report is persisted separately.  The model receives a
-        # compact, representative view so feedback remains actionable instead
-        # of consuming the context window with dozens of repeated parser
-        # errors or sanitizer tails.
-        "replay": _summarize_replay_for_model(replay_report),
-        "progress": {
-            "detector": detector,
-            "site_reached": bool(replay_report.get("site_reached")),
-            "matched_candidate": bool(replay_report.get("matched_candidate")),
-            "distance_to_candidate": replay_report.get("distance_to_candidate"),
-            "phase": (
-                "agent_handoff"
-                if replay_report.get("site_reached")
-                else "symcc_search"
-            ),
-            "handoff_to_agent": bool(replay_report.get("site_reached")),
-            "interpretation": (
-                "candidate sanitizer event matched an anchor"
-                if replay_report.get("matched_candidate")
-                else "candidate site reached; stop SymCC and hand off crash-condition "
-                "construction to the agent"
-                if replay_report.get("site_reached")
-                else "generated inputs did not yet prove the candidate"
-            ),
-        },
-    }
-
-
-def _summarize_replay_for_model(replay_report: dict[str, Any]) -> dict[str, Any]:
-    """Build a bounded semantic view of a replay campaign for the LLM."""
-    raw_cases = replay_report.get("cases", [])
-    if not isinstance(raw_cases, list):
-        raw_cases = []
-    seeds = [item for item in raw_cases if item.get("kind") == "seed"]
-    generated = [item for item in raw_cases if item.get("kind") == "generated"]
-
-    def compact(item: dict[str, Any]) -> dict[str, Any]:
-        result = {
-            key: item.get(key)
-            for key in (
-                "path", "kind", "seed_name", "size", "exit_code", "status",
-                "sanitizer_event", "site_reached", "matched_candidate",
-                "matched_anchors",
-            )
-            if key in item
-        }
-        output = item.get("output_tail")
-        if isinstance(output, str) and output:
-            result["output_tail"] = output[-1600:]
-        if item.get("error"):
-            result["error"] = str(item["error"])[:1200]
-        return result
-
-    # Always retain every concrete seed (there are at most 16), then include a
-    # small representative sample of mutations.  Prefer candidates with an
-    # observable event or non-zero exit, followed by the first few normal
-    # cases, so the feedback explains both progress and failure modes.
-    interesting = [
-        item for item in generated
-        if item.get("matched_candidate")
-        or item.get("site_reached")
-        or item.get("sanitizer_event")
-        or item.get("exit_code") not in (0, None)
-    ]
-    examples = interesting[:12]
-    if len(examples) < 20:
-        examples.extend(item for item in generated if item not in examples)
-        examples = examples[:20]
-    status_counts: dict[str, int] = {}
-    for item in raw_cases:
-        status = str(item.get("status") or "unknown")
-        status_counts[status] = status_counts.get(status, 0) + 1
-    return {
-        "status": replay_report.get("status"),
-        "testcase_count": replay_report.get("testcase_count", len(raw_cases)),
-        "seed_case_count": replay_report.get("seed_case_count", len(seeds)),
-        "generated_case_count": replay_report.get(
-            "generated_case_count", len(generated)
-        ),
-        "status_counts": status_counts,
-        "site_reached": bool(replay_report.get("site_reached")),
-        "matched_candidate": bool(replay_report.get("matched_candidate")),
-        "sanitizer_event": bool(replay_report.get("sanitizer_event")),
-        "distance_to_candidate": replay_report.get("distance_to_candidate"),
-        "anchors": list(replay_report.get("anchors", []))[:64],
-        "errors": [str(item)[:1200] for item in replay_report.get("errors", [])[:20]],
-        "seed_results": [compact(item) for item in seeds],
-        "generated_examples": [compact(item) for item in examples],
-        "raw_report": (
-            f"/work/validation/symcc-replay-round-"
-            f"{int(replay_report.get('round_id', 0)):03d}.json"
-        ),
-    }
-
-
-def _write_harness_iteration(
-    container: str,
-    candidate: StaticFinding,
-    feedback: dict[str, Any],
-    round_id: int,
-    detector: str,
-) -> None:
-    progress = feedback.get("progress", {})
-    matched = bool(progress.get("matched_candidate"))
-    site = bool(progress.get("site_reached"))
-    sanitizer = bool(feedback.get("replay", {}).get("sanitizer_event"))
-    record = {
-        "schema_version": 1,
-        "round_id": round_id,
-        "candidate_id": candidate.candidate_id,
-        "hypothesis": {
-            "target_site": ", ".join(feedback.get("plan", {}).get("target_anchors", [])),
-            "source": "harness-managed SymCC replay",
-        },
-        "observations": {
-            "site_reached": site,
-            "sanitizer_event": sanitizer,
-            "bad_state_observed": False,
-            "bad_effect_observed": matched if detector == "logic" else sanitizer,
-            "matched_candidate": matched,
-        },
-        "decision": "candidate_ready" if matched else "continue",
-        "reason": str(feedback.get("progress", {}).get("interpretation", ""))[:2000],
-        "evidence": {
-            "provider": "symcc",
-            "distance_to_candidate": progress.get("distance_to_candidate"),
-            "testcase_count": feedback.get("replay", {}).get("testcase_count", 0),
-        },
-    }
-    try:
-        docker_ops.write_file(
-            container,
-            f"/work/validation/iterations/round-{round_id:03d}.json",
-            json.dumps(record, indent=2, ensure_ascii=False).encode() + b"\n",
-        )
-    except Exception:
-        return
-
-
-def _symcc_hidden_path(binary_path: str, role: str) -> str:
-    path = Path(shlex.split(binary_path)[0])
-    return str(path.with_name(f".harness-{role}-{path.name}"))
-
-
-# Coverage is an observation channel, never a gate: a request is still valid
-# when the coverage build is missing, times out, or fails to produce a report.
-_FUNCTION_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{2,79}$")
-_LOCATION_FUNCTION_PATTERNS = (
-    re.compile(r"\bfunction\s+([A-Za-z_][A-Za-z0-9_]*)"),
-    re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s+in\s+[\w./+-]+\.[A-Za-z]{1,4}\b"),
-    re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*\("),
-)
-_COVERAGE_MAX_FOCUS = 4
-_COVERAGE_TIMEOUT_CAP_S = 30
-_COVERAGE_TOP_FILES = 5
-_COVERAGE_SAMPLE_LINES = 12
-_COVERAGE_FILE_FUNCTIONS = 8
-_COVERAGE_MAX_FUNCTIONS = 10
-
-
-@dataclass
-class ProtocolCoverageSession:
-    """Accumulated coverage of the inputs this dynamic session already ran."""
-
-    requests: int = 0
-    lines_hit: int = 0
-    functions_hit: int = 0
-    files_touched: int = 0
-    covered_lines: dict[str, set[int]] = field(default_factory=dict)
-    functions_seen: set[str] = field(default_factory=set)
-    focus_hits: dict[str, int] = field(default_factory=dict)
-    focus_reached: set[str] = field(default_factory=set)
-
-    def record(
-        self,
-        files: dict[str, set[int]],
-        functions: set[str],
-        focus: Iterable[tuple[str, int]] = (),
-    ) -> None:
-        for path, lines in files.items():
-            self.covered_lines.setdefault(path, set()).update(lines)
-        self.functions_seen.update(functions)
-        for name, hits in focus:
-            self.focus_hits[name] = self.focus_hits.get(name, 0) + int(hits)
-            if hits:
-                self.focus_reached.add(name)
-        self.requests += 1
-        self.lines_hit = sum(len(lines) for lines in self.covered_lines.values())
-        self.functions_hit = len(self.functions_seen)
-        self.files_touched = len(self.covered_lines)
-
-
-def _candidate_focus_functions(
-    candidate: StaticFinding,
-) -> tuple[dict[str, Any], ...]:
-    """Checkpoints the static candidate names: the target point to reach.
-
-    Resolution order — the first tier that yields anything wins:
-
-    1. ``observability_targets`` (structured, possibly several checkpoints);
-    2. ``target_function`` (with the optional ``target_file`` kept for display);
-    3. legacy: a function name parsed out of the free-text ``location``.
-
-    Tier 3 exists only for reports written before the named fields; ``location``
-    is prose ("entry.c:21", "FreeRADIUS protocol decoding code") and a *name* is
-    the only thing `coverage.focus` can resolve against the coverage build.
-    """
-    focus: list[dict[str, Any]] = []
-    seen: set[str] = set()
-
-    def add(name: Any, file: Any = "", line: Any = None, why: Any = "") -> None:
-        text = str(name or "").strip()
-        if not _FUNCTION_NAME_RE.match(text) or text in seen:
-            return
-        seen.add(text)
-        item: dict[str, Any] = {"name": text}
-        if isinstance(file, str) and file.strip():
-            item["file"] = file.strip()
-        if isinstance(line, int) and line > 0:
-            item["line"] = line
-        if isinstance(why, str) and why.strip():
-            item["why"] = why.strip()[:200]
-        focus.append(item)
-
-    for target in candidate.observability_targets or ():
-        if isinstance(target, dict):
-            add(
-                target.get("function"),
-                target.get("file"),
-                target.get("line"),
-                target.get("why"),
-            )
-    if not focus:
-        add(candidate.target_function, candidate.target_file)
-    if not focus:
-        location = str(candidate.location or "")
-        for pattern in _LOCATION_FUNCTION_PATTERNS:
-            for match in pattern.finditer(location):
-                add(match.group(1))
-    return tuple(focus[:_COVERAGE_MAX_FOCUS])
-
-
-def _find_container_tool(container: str, name: str) -> str | None:
-    """Resolve a tool inside the container, accepting versioned binaries."""
-    command = (
-        f"command -v {name} 2>/dev/null || "
-        f"find /usr/bin /usr/local/bin -maxdepth 1 -name '{name}-[0-9]*' "
-        "-print 2>/dev/null | sort -V | tail -n 1"
-    )
-    try:
-        rc, out, _err = docker_ops.exec_sh(container, command, timeout=15)
-    except Exception:
-        return None
-    if rc:
-        return None
-    resolved = out.strip().splitlines()
-    return resolved[-1].strip() if resolved else None
-
-
-def _focus_coverage(
-    focus: Iterable[dict[str, Any]],
-    *,
-    functions: dict[str, int],
-    function_lines: dict[str, int],
-    function_file: dict[str, str],
-    file_lines: dict[str, dict[int, int]],
-    session: ProtocolCoverageSession,
-) -> list[dict[str, Any]]:
-    """Per-input hit counts for the candidate's target function(s).
-
-    The static candidate names the point the input has to reach, so it is
-    reported on every request whether or not it is new to the session.
-    """
-    per_file_lines: dict[str, list[int]] = {}
-    for symbol, line in function_lines.items():
-        per_file_lines.setdefault(function_file.get(symbol, ""), []).append(line)
-    for lines in per_file_lines.values():
-        lines.sort()
-
-    entries: list[dict[str, Any]] = []
-    for item in focus:
-        name = str(item.get("name") or "")
-        if not name:
-            continue
-        matches = [
-            symbol
-            for symbol in function_lines
-            if symbol == name or symbol.endswith(":" + name)
-        ]
-        session_hits = session.focus_hits.get(name, 0)
-        if not matches:
-            unmatched: dict[str, Any] = {
-                "name": name,
-                "status": "unmatched",
-                "hits": 0,
-                "session_hits": session_hits,
-                "note": "not present in the coverage mapping (inlined, renamed, or wrong name)",
-            }
-            # Echo what the report claimed so a wrong anchor is debuggable from
-            # the feedback alone (the name is what has to match).
-            reported_file = str(item.get("file") or "").strip()
-            if reported_file:
-                unmatched["reported_file"] = reported_file
-            entries.append(unmatched)
-            continue
-        symbol = max(
-            matches, key=lambda candidate: (functions.get(candidate, 0), candidate)
-        )
-        line = function_lines[symbol]
-        path = function_file.get(symbol, "")
-        same_file = per_file_lines.get(path, [])
-        next_line = next(
-            (number for number in same_file if number > line), None
-        )
-        span = {
-            number: count
-            for number, count in file_lines.get(path, {}).items()
-            if number >= line and (next_line is None or number < next_line)
-        }
-        hits = int(functions.get(symbol, 0))
-        entry: dict[str, Any] = {
-            "name": name,
-            "file": path,
-            "line": line,
-            "hits": hits,
-            "session_hits": session_hits + hits,
-            "status": "hit" if hits else "not_hit",
-        }
-        if span:
-            entry["lines_in_function"] = len(span)
-            entry["lines_hit"] = sum(1 for count in span.values() if count > 0)
-        if symbol != name:
-            entry["symbol"] = symbol
-        entries.append(entry)
-    return entries
-
-
-def _summarize_lcov_coverage(
-    lcov: str, *, session: ProtocolCoverageSession,
-    focus: Iterable[dict[str, Any]] = (),
-) -> dict[str, Any]:
-    """Turn an llvm-cov lcov export into the compact per-input feedback block.
-
-    Updates ``session`` in place so ``new_lines``/``new_functions`` describe
-    what this input reached beyond the inputs of the same session.  Only the
-    submitted input is described: SymCC-generated testcases are not included.
-    """
-    files: dict[str, set[int]] = {}
-    functions: dict[str, int] = {}
-    file_functions: dict[str, dict[str, int]] = {}
-    file_lines: dict[str, dict[int, int]] = {}
-    function_lines: dict[str, int] = {}
-    function_file: dict[str, str] = {}
-    path = ""
-    for line in lcov.splitlines():
-        if line.startswith("SF:"):
-            path = line[3:].strip()
-        elif line.startswith("DA:") and path:
-            try:
-                number, count = line[3:].split(",", 1)
-                hits = int(count)
-            except ValueError:
-                continue
-            file_lines.setdefault(path, {})[int(number)] = hits
-            if hits > 0:
-                files.setdefault(path, set()).add(int(number))
-        elif line.startswith("FN:") and path:
-            try:
-                number, name = line[3:].split(",", 1)
-            except ValueError:
-                continue
-            name = name.strip()
-            if name:
-                function_lines[name] = int(number)
-                function_file[name] = path
-        elif line.startswith("FNDA:") and path:
-            try:
-                count, name = line[5:].split(",", 1)
-            except ValueError:
-                continue
-            name = name.strip()
-            if name:
-                functions[name] = int(count)
-                if int(count) > 0:
-                    file_functions.setdefault(path, {})[name] = int(count)
-
-    files_touched = len(files)
-    functions_hit = sum(1 for hits in functions.values() if hits > 0)
-    new_lines_total = 0
-    top_files: list[dict[str, Any]] = []
-    for file, lines in sorted(
-        files.items(),
-        key=lambda item: (-len(item[1] - session.covered_lines.get(item[0], set())), item[0]),
-    ):
-        fresh = lines - session.covered_lines.get(file, set())
-        new_lines_total += len(fresh)
-        if not fresh or len(top_files) >= _COVERAGE_TOP_FILES:
-            continue
-        fresh_functions = sorted(
-            (
-                (name, hits)
-                for name, hits in file_functions.get(file, {}).items()
-                if name not in session.functions_seen
-            ),
-            key=lambda item: (-item[1], item[0]),
-        )[:_COVERAGE_FILE_FUNCTIONS]
-        top_files.append({
-            "file": file,
-            "new_lines": len(fresh),
-            "lines_hit": len(lines),
-            "sample_new_lines": sorted(fresh)[:_COVERAGE_SAMPLE_LINES],
-            "new_functions": [
-                {"name": name, "hits": hits} for name, hits in fresh_functions
-            ],
-        })
-
-    hottest_functions = sorted(
-        (
-            (name, hits)
-            for name, hits in functions.items()
-            if hits > 0 and name not in session.functions_seen
-        ),
-        key=lambda item: (-item[1], item[0]),
-    )[:_COVERAGE_MAX_FUNCTIONS]
-
-    focus_entries = _focus_coverage(
-        focus,
-        functions=functions,
-        function_lines=function_lines,
-        function_file=function_file,
-        file_lines=file_lines,
-        session=session,
-    )
-
-    session.record(
-        files,
-        {name for name, hits in functions.items() if hits > 0},
-        ((entry["name"], entry["hits"]) for entry in focus_entries),
-    )
-    return {
-        "schema_version": 1,
-        "files_touched": files_touched,
-        "lines_hit": sum(len(lines) for lines in files.values()),
-        "functions_hit": functions_hit,
-        "new_lines": new_lines_total,
-        "new_functions": [
-            {"name": name, "hits": hits} for name, hits in hottest_functions
-        ],
-        "focus": focus_entries,
-        "top_new_files": top_files,
-        "cumulative": {
-            "requests": session.requests,
-            "files_touched": session.files_touched,
-            "lines_hit": session.lines_hit,
-            "functions_hit": session.functions_hit,
-        },
-    }
-
-
-def _collect_protocol_coverage(
-    *,
-    container: str,
-    target: TargetConfig,
-    request: ExecutionRequest,
-    input_path: str,
-    session: ProtocolCoverageSession,
-    focus: Iterable[dict[str, Any]] = (),
-) -> dict[str, Any]:
-    """Run the agent's own input through the coverage build and report it.
-
-    Only the submitted input is executed here: SymCC-generated testcases are
-    not part of this feedback.  Any failure downgrades the block, never the
-    request.
-    """
-    binary = _symcc_hidden_path(target.coverage_binary_path or "", "coverage")
-    profdata_tool = _find_container_tool(container, "llvm-profdata")
-    cov_tool = _find_container_tool(container, "llvm-cov")
-    if not profdata_tool or not cov_tool:
-        return {
-            "schema_version": 1,
-            "status": "unavailable",
-            "errors": ["llvm-profdata or llvm-cov is missing in the target image"],
-        }
-
-    profraw = f"{COVERAGE_ROOT}/{request.request_id}.profraw"
-    profdata = f"{COVERAGE_ROOT}/{request.request_id}.profdata"
-    lcov = f"{COVERAGE_ROOT}/{request.request_id}.lcov"
-    rc, _out, err = docker_ops.exec_sh(
-        container, f"rm -f -- {shlex.quote(profraw)} {shlex.quote(profdata)}", timeout=15
-    )
-    if rc:
-        return {
-            "schema_version": 1,
-            "status": "failed",
-            "errors": [f"cannot reset coverage workspace: {err[-300:]}"],
-        }
-    coerced = ExecutionRequest(
-        request.request_id,
-        input_path,
-        request.program_args,
-        min(request.timeout_s, _COVERAGE_TIMEOUT_CAP_S),
-        {**request.env, "LLVM_PROFILE_FILE": profraw},
-    )
-    run = _run_protocol_binary(
-        container=container, binary=binary, request=coerced, input_path=input_path
-    )
-    report = {
-        "schema_version": 1,
-        "status": "completed",
-        "binary": binary,
-        "exit_code": run.get("exit_code"),
-        "duration_s": run.get("duration_s"),
-        "sanitizer_event": run.get("sanitizer_event"),
-        "run_status": run.get("status"),
-    }
-    merge = (
-        f"{shlex.quote(profdata_tool)} merge -sparse {shlex.quote(profraw)} "
-        f"-o {shlex.quote(profdata)} && "
-        f"{shlex.quote(cov_tool)} export -instr-profile={shlex.quote(profdata)} "
-        f"{shlex.quote(binary)}"
-        + "".join(
-            f" -object {shlex.quote(str(obj))}" for obj in (target.coverage_objects or ())
-        )
-        + f" -format=lcov > {shlex.quote(lcov)}"
-    )
-    try:
-        rc, _out, err = docker_ops.exec_sh(container, merge, timeout=120)
-    except Exception as exc:
-        return {**report, "status": "failed", "errors": [f"{type(exc).__name__}: {exc}"]}
-    if rc:
-        return {
-            **report,
-            "status": "failed",
-            "errors": [f"coverage report failed: {(err or '')[-300:]}"],
-        }
-    raw = docker_ops.read_file(container, lcov)
-    if not raw:
-        return {**report, "status": "failed", "errors": ["coverage report is empty"]}
-    try:
-        text = raw.decode("utf-8", errors="replace")
-    except Exception as exc:  # pragma: no cover - bytes.decode with replace cannot raise
-        return {**report, "status": "failed", "errors": [str(exc)]}
-    summary = _summarize_lcov_coverage(text, session=session, focus=focus)
-    summary["report"] = {"lcov": lcov, "profdata": profdata}
-    return {**report, **summary}
 
 
 def _prepare_probe_build(container: str, target: TargetConfig, phase_timeout_s: int) -> None:
@@ -1890,7 +660,7 @@ async def _probe_instrumentation_pass(
     )
     stop = asyncio.Event()
     started = time.time()
-    worker = asyncio.create_task(_prebuilt_protocol_worker(
+    worker = asyncio.create_task(_execution_protocol_worker(
         container=container,
         target=target,
         stop=stop,
@@ -1947,146 +717,6 @@ async def _probe_instrumentation_pass(
     }
 
 
-def _prepare_prebuilt_symcc_protocol(
-    container: str, target: TargetConfig, phase_timeout_s: float | None = None
-) -> dict[str, Any]:
-    """Validate prebuilt executables and expose the request/response client."""
-    config = target.symcc_runtime or {}
-    symcc_binary = str(config.get("binary_path") or "")
-    if not symcc_binary.startswith("/"):
-        raise ValueError("symbolic_execution.symcc.binary_path must be absolute")
-    artifact_commit = config.get("commit")
-    if not isinstance(artifact_commit, str) or artifact_commit != target.commit:
-        raise ValueError(
-            "prebuilt SymCC artifact must declare the target commit: "
-            f"expected {target.commit!r}, got {artifact_commit!r}"
-        )
-    clean_parts = shlex.split(target.binary_path)
-    symcc_parts = shlex.split(symcc_binary)
-    if len(clean_parts) != 1 or len(symcc_parts) != 1:
-        raise ValueError("prebuilt execution binary paths must not contain arguments")
-    if clean_parts[0] == symcc_parts[0]:
-        raise ValueError("clean and SymCC binary_path values must be different")
-
-    symcc_args = config.get("program_args") or ["{input_file}"]
-    if (
-        not isinstance(symcc_args, list)
-        or not symcc_args
-        or not all(isinstance(arg, str) and "\x00" not in arg for arg in symcc_args)
-        or sum(str(arg).count("{input_file}") for arg in symcc_args) != 1
-    ):
-        raise ValueError(
-            "symbolic_execution.symcc.program_args must contain {input_file} exactly once"
-        )
-    binary_clean_hidden = _symcc_hidden_path(clean_parts[0], "clean")
-    binary_symcc_hidden = _symcc_hidden_path(symcc_parts[0], "symcc")
-    coverage_binary = target.coverage_binary_path
-    coverage_hidden = (
-        _symcc_hidden_path(coverage_binary, "coverage") if coverage_binary else None
-    )
-    paths = [
-        INPUT_ROOT,
-        REQUEST_ROOT,
-        PENDING_ROOT,
-        RESPONSE_ROOT,
-        PROCESSED_ROOT,
-        "/work/validation/symcc-results",
-        str(Path(binary_clean_hidden).parent),
-        str(Path(binary_symcc_hidden).parent),
-    ]
-    if coverage_hidden:
-        paths.append(COVERAGE_ROOT)
-    command = "mkdir -p -- " + " ".join(shlex.quote(path) for path in paths)
-    rc, _out, err = docker_ops.exec_sh(container, command, timeout=15)
-    if rc:
-        raise RuntimeError(f"cannot prepare execution protocol directories: {err[-500:]}")
-
-    binaries = [
-        (clean_parts[0], binary_clean_hidden, "clean"),
-        (symcc_parts[0], binary_symcc_hidden, "SymCC"),
-    ]
-    if coverage_binary and coverage_hidden:
-        binaries.append((coverage_binary, coverage_hidden, "coverage"))
-    for original, hidden, label in binaries:
-        check = f"test -f {shlex.quote(original)} && test -x {shlex.quote(original)}"
-        rc, _out, err = docker_ops.exec_sh(container, check, timeout=15)
-        if rc:
-            raise RuntimeError(
-                f"prebuilt {label} executable is missing or not executable: {original}: {err[-300:]}"
-            )
-        stage = (
-            f"test ! -e {shlex.quote(hidden)} && "
-            f"mv -- {shlex.quote(original)} {shlex.quote(hidden)}"
-        )
-        rc, _out, err = docker_ops.exec_sh(container, stage, timeout=30)
-        if rc:
-            raise RuntimeError(f"cannot stage prebuilt {label} executable: {err[-500:]}")
-        guard = (
-            "#!/bin/sh\n"
-            f"echo 'direct {label} execution is disabled; use {RUNNER_PATH}' >&2\n"
-            "exit 126\n"
-        ).encode()
-        docker_ops.write_file(container, original, guard)
-        rc, _out, err = docker_ops.exec_sh(
-            container, f"chmod 0555 -- {shlex.quote(original)}", timeout=15
-        )
-        if rc:
-            raise RuntimeError(f"cannot install {label} execution guard: {err[-300:]}")
-
-    for extra in target.coverage_objects or ():
-        check = f"test -f {shlex.quote(extra)} && test -r {shlex.quote(extra)}"
-        rc, _out, err = docker_ops.exec_sh(container, check, timeout=15)
-        if rc:
-            raise RuntimeError(
-                f"coverage object is missing or unreadable: {extra}: {err[-300:]}"
-            )
-
-    vcs_path = f"{target.source_root.rstrip('/')}/.git"
-    rc, _out, err = docker_ops.exec_sh(
-        container,
-        f"if [ -e {shlex.quote(vcs_path)} ]; then "
-        f"rm -rf -- {shlex.quote(vcs_path)}; fi",
-        timeout=30,
-    )
-    if rc:
-        raise RuntimeError(f"cannot remove target VCS metadata from dynamic view: {err[-500:]}")
-
-    # The wrapper's blocking wait must not bind before the phase budget: give
-    # it the phase deadline plus a minute of slack, or the historical default
-    # when the phase is unbounded.
-    wait_seconds = (
-        1800 if not phase_timeout_s else max(60, int(float(phase_timeout_s)) + 60)
-    )
-    docker_ops.write_file(
-        container, RUNNER_PATH, protocol_runner_script(wait_seconds=wait_seconds)
-    )
-    rc, _out, err = docker_ops.exec_sh(
-        container, f"chmod 0555 -- {shlex.quote(RUNNER_PATH)}", timeout=15
-    )
-    if rc:
-        raise RuntimeError(f"cannot enable execution protocol client: {err[-300:]}")
-    docker_ops.write_file(container, REQUEST_TEMPLATE_PATH, protocol_template())
-    docker_ops.write_file(
-        container,
-        EXECUTION_README_PATH,
-        protocol_readme(symbolic_enabled=True, coverage_enabled=bool(coverage_hidden)),
-    )
-    return {
-        "schema_version": 1,
-        "provider": "symcc",
-        "status": "ready",
-        "orchestration": "prebuilt_protocol",
-        "runner": RUNNER_PATH,
-        "input_root": INPUT_ROOT,
-        "request_root": REQUEST_ROOT,
-        "response_root": RESPONSE_ROOT,
-        "prebuilt_binary": True,
-        "artifact_commit": artifact_commit,
-        "symcc_program_args": symcc_args,
-        "coverage_binary": coverage_hidden,
-    }
-
-
 def _protocol_sanitizer_event(output: str) -> bool:
     return bool(re.search(
         r"AddressSanitizer|UndefinedBehaviorSanitizer|MemorySanitizer|"
@@ -2115,12 +745,9 @@ def _pin_msan_exit(target: TargetConfig, request: ExecutionRequest) -> Execution
 
 def _run_protocol_binary(
     *, container: str, binary: str, request: ExecutionRequest, input_path: str,
-    symcc_output: str | None = None,
 ) -> dict[str, Any]:
     argv = target_argv(binary, request.program_args, input_path)
     env = dict(request.env)
-    if symcc_output is not None:
-        env.update({"SYMCC_INPUT_FILE": input_path, "SYMCC_OUTPUT_DIR": symcc_output})
     env_prefix = " ".join(
         f"{shlex.quote(key)}={shlex.quote(value)}" for key, value in env.items()
     )
@@ -2532,12 +1159,11 @@ def _execute_build_request(
     return response
 
 
-def _execute_prebuilt_protocol_request(
+def _execute_protocol_request(
     *, container: str, target: TargetConfig, raw: bytes, filename: str,
-    round_id: int, coverage_session: ProtocolCoverageSession | None = None,
-    focus_functions: Iterable[dict[str, Any]] = (),
     build_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """Dispatch one agent-authored request over the build/probe channel."""
     kind = request_kind(raw)
     if kind == PROBE_KIND:
         return _execute_probe_run_request(
@@ -2555,188 +1181,26 @@ def _execute_prebuilt_protocol_request(
             filename=filename,
             build_state=build_state if build_state is not None else {},
         )
-    if kind and kind != "run":
-        return {
-            "schema_version": 1,
-            "status": "invalid_request",
-            "errors": [f"unsupported request kind {kind!r}; use 'build' or omit it"],
-        }
-    try:
-        request = parse_request(raw, filename=filename)
-    except (ExecutionRequestError, UnicodeDecodeError) as exc:
-        return {"schema_version": 1, "status": "invalid_request", "errors": [str(exc)]}
-    try:
-        rc, resolved_input, err = docker_ops.exec_sh(
-            container,
-            f"readlink -f -- {shlex.quote(request.input_path)}",
-            timeout=15,
-        )
-        resolved_input = resolved_input.strip()
-        if rc or not resolved_input.startswith(INPUT_ROOT + "/"):
-            raise ValueError(
-                f"input must resolve to a regular file below {INPUT_ROOT}: {err[-300:]}"
-            )
-        rc, _out, err = docker_ops.exec_sh(
-            container, f"test -f {shlex.quote(resolved_input)}", timeout=15
-        )
-        if rc:
-            raise ValueError(f"input is not a regular file: {request.input_path}: {err[-300:]}")
-        rc, size_text, err = docker_ops.exec_sh(
-            container,
-            f"stat -c %s -- {shlex.quote(resolved_input)}",
-            timeout=15,
-        )
-        if rc:
-            raise ValueError(f"input file does not exist: {request.input_path}")
-        try:
-            input_size = int(size_text.strip())
-        except ValueError as exc:
-            raise ValueError(f"cannot determine input size: {err[-300:]}") from exc
-        if input_size > 16 * 1024 * 1024:
-            raise ValueError("input exceeds the 16 MiB execution-protocol limit")
-        input_bytes = docker_ops.read_file(container, resolved_input)
-        if len(input_bytes) != input_size:
-            raise ValueError("input read was incomplete")
-    except Exception as exc:
-        return {
-            "schema_version": 1, "status": "invalid_request",
-            "request_id": request.request_id, "errors": [str(exc)],
-        }
-    digest = hashlib.sha256(input_bytes).hexdigest()
-    clean_binary = _symcc_hidden_path(target.binary_path, "clean")
-    symcc_cfg = target.symcc_runtime or {}
-    symcc_binary = _symcc_hidden_path(str(symcc_cfg["binary_path"]), "symcc")
-    pinned = _pin_msan_exit(target, request)
-    clean = _run_protocol_binary(
-        container=container, binary=clean_binary, request=pinned,
-        input_path=request.input_path,
-    )
-    coverage: dict[str, Any] | None = None
-    if target.coverage_binary_path:
-        try:
-            coverage = _collect_protocol_coverage(
-                container=container,
-                target=target,
-                request=request,
-                input_path=request.input_path,
-                session=coverage_session or ProtocolCoverageSession(),
-                focus=focus_functions,
-            )
-        except Exception as exc:
-            coverage = {
-                "schema_version": 1,
-                "status": "failed",
-                "errors": [f"{type(exc).__name__}: {exc}"],
-            }
-    out_dir = f"/work/validation/symcc-results/{request.request_id}"
-    rc, _out, err = docker_ops.exec_sh(
-        container, f"rm -rf -- {shlex.quote(out_dir)} && mkdir -p -- {shlex.quote(out_dir)}",
-        timeout=15,
-    )
-    if rc:
-        symcc = {"status": "setup_failed", "errors": [err[-500:]], "testcase_count": 0}
-        replays = []
-    else:
-        symcc_request = ExecutionRequest(
-            request.request_id, request.input_path,
-            tuple(symcc_cfg.get("program_args") or request.program_args),
-            request.timeout_s, pinned.env,
-        )
-        symcc = _run_protocol_binary(
-            container=container, binary=symcc_binary, request=symcc_request,
-            input_path=request.input_path, symcc_output=out_dir,
-        )
-        list_cmd = (
-            f"find {shlex.quote(out_dir)} -maxdepth 1 -type f "
-            "-printf '%p\\t%s\\n' 2>/dev/null | "
-            "sort | head -n 32"
-        )
-        list_rc, listing, list_err = docker_ops.exec_sh(container, list_cmd, timeout=15)
-        generated: list[dict[str, Any]] = []
-        if list_rc == 0:
-            total = 0
-            for index, row in enumerate(listing.splitlines()):
-                path, sep, size_text = row.rpartition("\t")
-                if not sep or not path.startswith(out_dir + "/"):
-                    continue
-                try:
-                    size = int(size_text)
-                except ValueError:
-                    continue
-                if size < 0 or size > 1024 * 1024 or total + size > 16 * 1024 * 1024:
-                    continue
-                data = docker_ops.read_file(container, path)
-                if len(data) != size:
-                    continue
-                total += size
-                replay_path = f"{INPUT_ROOT}/symcc-{request.request_id}-{index:03d}.bin"
-                docker_ops.write_file(container, replay_path, data)
-                replay_request = ExecutionRequest(
-                    request.request_id,
-                    request.input_path,
-                    request.program_args,
-                    min(request.timeout_s, 10),
-                    pinned.env,
-                )
-                replay = _run_protocol_binary(
-                    container=container, binary=clean_binary, request=replay_request,
-                    input_path=replay_path,
-                )
-                generated.append({
-                    "path": replay_path,
-                    "size": size,
-                    "sha256": hashlib.sha256(data).hexdigest(),
-                    "replay": replay,
-                })
-        else:
-            list_err = list_err[-500:]
-        replays = generated
-        symcc.update({
-            "testcase_count": len(generated),
-            "testcases": [
-                {key: item[key] for key in ("path", "size", "sha256")}
-                for item in generated
-            ],
-        })
-        if list_rc:
-            symcc.setdefault("errors", []).append(f"cannot list SymCC outputs: {list_err}")
     return {
         "schema_version": 1,
-        "protocol": "dynamic-execution",
-        "status": "completed",
-        "request_id": request.request_id,
-        "round_id": round_id,
-        "input_path": request.input_path,
-        "input_size": len(input_bytes),
-        "input_sha256": digest,
-        "clean": clean,
-        "symcc": symcc,
-        "generated_replays": replays,
-        **({"coverage": coverage} if coverage is not None else {}),
-        "site_reached": None,
-        "site_reachability_note": (
-            "SymCC execution and clean-target replay are reported; no source-site "
-            "reachability is inferred from testcase generation alone."
-        ),
+        "status": "invalid_request",
+        "errors": [
+            f"unsupported request kind {kind!r}; use 'build' or 'probe' "
+            "(copy the matching template)"
+        ],
     }
 
 
-async def _prebuilt_protocol_worker(
+async def _execution_protocol_worker(
     *, container: str, target: TargetConfig, stop: asyncio.Event,
     result_path: str | None,
-    focus_functions: Iterable[dict[str, Any]] = (),
     build_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     seen: set[str] = set()
     records: list[dict[str, Any]] = []
-    coverage_session = ProtocolCoverageSession()
     if build_state is None:
         build_state = {"seeded": _probe_build_settings(target) is not None}
-    stats = {
-        "processed": 0, "invalid": 0, "errors": 0, "symcc_duration_s": 0.0,
-        "coverage_requests": 0, "coverage_errors": 0, "coverage_new_lines": 0,
-        "focus_reached": 0,
-    }
+    stats = {"processed": 0, "invalid": 0, "errors": 0}
     command = (
         f"find {shlex.quote(PENDING_ROOT)} -maxdepth 1 -type f "
         "-name '*.json' -print | sort"
@@ -2758,31 +1222,14 @@ async def _prebuilt_protocol_worker(
                 try:
                     raw = await asyncio.to_thread(docker_ops.read_file, container, path)
                     response = await asyncio.to_thread(
-                        _execute_prebuilt_protocol_request,
+                        _execute_protocol_request,
                         container=container, target=target, raw=raw,
-                        filename=name, round_id=stats["processed"] + 1,
-                        coverage_session=coverage_session,
-                        focus_functions=focus_functions,
-                        build_state=build_state,
+                        filename=name, build_state=build_state,
                     )
                     if response.get("status") == "invalid_request":
                         stats["invalid"] += 1
                     elif response.get("status") != "completed":
                         stats["errors"] += 1
-                    symcc = response.get("symcc") or {}
-                    stats["symcc_duration_s"] += float(symcc.get("duration_s") or 0)
-                    coverage = response.get("coverage") or {}
-                    if coverage:
-                        if coverage.get("status") == "completed":
-                            stats["coverage_requests"] += 1
-                            stats["coverage_new_lines"] += int(
-                                coverage.get("new_lines") or 0
-                            )
-                            for entry in coverage.get("focus") or ():
-                                if entry.get("status") == "hit":
-                                    stats["focus_reached"] += 1
-                        else:
-                            stats["coverage_errors"] += 1
                     await asyncio.to_thread(
                         docker_ops.write_file, container,
                         f"{RESPONSE_ROOT}/{name}",
@@ -2822,13 +1269,9 @@ async def _prebuilt_protocol_worker(
         except asyncio.TimeoutError:
             pass
     summary = {
-        "schema_version": 1, "provider": "symcc-prebuilt", "status": "completed",
+        "schema_version": 1, "provider": "probe-build", "status": "completed",
         "requests": stats["processed"], "invalid_requests": stats["invalid"],
-        "errors": stats["errors"], "symcc_execution_s": round(stats["symcc_duration_s"], 3),
-        "coverage_requests": stats["coverage_requests"],
-        "coverage_errors": stats["coverage_errors"],
-        "coverage_new_lines": stats["coverage_new_lines"],
-        "coverage_focus_hits": stats["focus_reached"],
+        "errors": stats["errors"],
         "records": records,
     }
     if result_path:
@@ -2847,14 +1290,13 @@ async def _run_protocol_agent(
     transcript_path: str | None, progress_prefix: str | None,
     result_path: str | None,
     phase_timeout_s: float | None = None,
-    focus_functions: Iterable[dict[str, Any]] = (),
     build_state: dict[str, Any] | None = None,
 ) -> tuple[AgentResult, dict[str, float], dict[str, Any]]:
     started = time.time()
     stop = asyncio.Event()
-    worker = asyncio.create_task(_prebuilt_protocol_worker(
+    worker = asyncio.create_task(_execution_protocol_worker(
         container=container, target=target, stop=stop, result_path=result_path,
-        focus_functions=focus_functions, build_state=build_state,
+        build_state=build_state,
     ))
     try:
         result = await run_agent(
@@ -2876,7 +1318,8 @@ async def _run_protocol_agent(
             except (asyncio.CancelledError, Exception):
                 pass
             summary = {
-                "schema_version": 1, "provider": "symcc-prebuilt", "status": "incomplete",
+                "schema_version": 1, "provider": "probe-build",
+                "status": "incomplete",
                 "errors": ["execution protocol worker did not stop cleanly"],
             }
     return result, {
@@ -2884,9 +1327,6 @@ async def _run_protocol_agent(
         "execution_protocol_requests": _telemetry_count(summary.get("requests", 0)),
         "execution_protocol_invalid": _telemetry_count(summary.get("invalid_requests", 0)),
         "execution_protocol_errors": _telemetry_count(summary.get("errors", 0)),
-        "symbolic_execution_session": _telemetry_count(summary.get("symcc_execution_s", 0)),
-        "coverage_requests": _telemetry_count(summary.get("coverage_requests", 0)),
-        "coverage_errors": _telemetry_count(summary.get("coverage_errors", 0)),
     }, summary
 
 
@@ -2897,53 +1337,15 @@ def _open_dynamic_session(
     container_name: str,
     auth: dict[str, str] | None,
     mounts: list[tuple[str, str]] | None,
-    symbolic_provider: str | None,
-    symbolic_result_path: str | None,
-) -> Iterator[tuple[object, KleeSession | SymccSession | None]]:
-    """Mount the optional symbolic bridge into the agent runtime."""
-    with ExitStack() as stack:
-        symbolic_session = None
-        writable_mounts = None
-        if symbolic_provider == "klee":
-            session_type = KleeSession
-            symbolic_session = stack.enter_context(
-                session_type(
-                    container_name=container_name,
-                    result_path=symbolic_result_path,
-                )
-            )
-            writable_mounts = [symbolic_session.mount()]
-        elif symbolic_provider not in {None, "symcc"}:
-            raise ValueError(
-                f"symbolic-execution provider is not implemented: {symbolic_provider}"
-            )
-        runtime_session = stack.enter_context(
-            open_runtime_session(
-                target,
-                container_name=container_name,
-                auth=auth,
-                mounts=mounts,
-                writable_mounts=writable_mounts,
-            )
-        )
-        try:
-            yield runtime_session, symbolic_session
-        finally:
-            # The agent image may create files in the shared mount as root.
-            # Reclaim the temporary workspace while the target container is
-            # still alive, then let ExitStack tear down the runtime.  This
-            # prevents a successful round from becoming a host-side
-            # PermissionError during TemporaryDirectory cleanup.
-            if symbolic_session is not None:
-                try:
-                    docker_ops.exec_sh(
-                        runtime_session.container,
-                        "chmod -R a+rwX -- /work/symbolic",
-                        timeout=15,
-                    )
-                except Exception:
-                    pass
-                symbolic_session.stop()
+) -> Iterator[object]:
+    """Open the target-agent runtime session."""
+    with open_runtime_session(
+        target,
+        container_name=container_name,
+        auth=auth,
+        mounts=mounts,
+    ) as session:
+        yield session
 
 
 def _split_functions(value: str | None) -> list[str]:

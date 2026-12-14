@@ -71,7 +71,7 @@ static report and inserts `VPP_*` observation statements into a working copy of
 the C sources, then rebuilds until the compiler is happy. During the hunt the
 agent can keep editing that copy and rebuild it through the same protocol, then
 run its own binary and read back a bounded trace of the checkpoints it placed.
-This is the harness's substitute for a coverage/SymCC pass: the agent chooses
+This is the harness's substitute for a coverage pass: the agent chooses
 what to observe, and the trace tells it what the runtime state actually was.
 
 Three properties keep the channel honest. The build line comes from the target
@@ -165,7 +165,6 @@ bin/vp-sandboxed static <target> --model <m>             # only produce static_a
 bin/vp-sandboxed dynamic <target> --static-report <file> --model <m>
     [--candidate-id <id>]                                # default: highest-confidence finding
     [--instrumentation off|auto|llvm]                    # default: auto; dynamic observation provider
-    [--symbolic-execution off|auto|klee|symcc]           # dynamic symbolic-execution helper
     [--phase-timeout SECONDS]                            # overall phase deadline (default: none)
     [--max-turns N]                                      # optional step cap (default: none)
     [--results-dir <dir>]                                # no grade is run by this command

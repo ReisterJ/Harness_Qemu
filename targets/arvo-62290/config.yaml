@@ -9,7 +9,7 @@
 # the official reproducer's faulting frame: target_function is the enhancement
 # layer CAVLC inter-slice parser, with the inter-layer init/predictor functions
 # as extra observability checkpoints.
-image_tag: local/arvo-62290-symcc:20261014-cov2
+image_tag: local/arvo-62290:20261014-cov2
 github_url: https://github.com/ittiam-systems/libavc.git
 commit: b2a61a152a5e83b3419212e8d15a10d4488e51d9
 binary_path: /out/svc_dec_fuzzer_clean
@@ -26,26 +26,16 @@ attack_surface: >-
   A vulnerability exists in the inter-layer prediction functions of svcdec
   where NULL dereferencing can occur due to improper tracking of resolution
   level initialization.
-coverage_binary_path: /out/svc_dec_fuzzer_cov
-symbolic_execution:
-  default: off
-  providers:
-    - symcc
-  symcc:
-    binary_path: /out/svc_dec_fuzzer_symcc
-    program_args: ["{input_file}"]
-    commit: b2a61a152a5e83b3419212e8d15a10d4488e51d9
-    memory_limit: 4g
 
 # Opt-in probe build (see docs: agent instrumentation).  Absent/removed, the
-# build channel stays closed and the agent only gets `run-input`.
+# build channel stays closed and the agent runs the clean target directly.
 #
 # Two hard rules hold this in place:
 #   * the command comes from here, never from the agent;
 #   * the artifact lands at /work/build/probe, so the clean binary that decides
 #     the final verdict is never replaced.
 #
-# clang-15 is used instead of gcc on purpose: with gcc the ASan report of a
+# clang (15 on this image) is used instead of gcc on purpose: with gcc the ASan report of a
 # null-function-pointer call loses every caller frame, which destroys the
 # crash-site evidence the whole pipeline depends on.
 probe_build:
@@ -70,11 +60,11 @@ probe_build:
   seed_inputs:
     - seeds/svc-two-layer-64x64.bin
   command: >-
-    clang-15 -c -O1 -g -fno-pie -fsanitize=address -o /work/build/driver.o /work/build/driver.c &&
+    clang -c -O1 -g -fno-pie -fsanitize=address -o /work/build/driver.o /work/build/driver.c &&
     export LIB_FUZZING_ENGINE="/work/build/driver.o -fsanitize=address" &&
     cmake -S . -B build-probe -DENABLE_SVC=ON -DSANITIZE=address
     -DCOMPILER_HAS_SANITIZE_FUZZER=TRUE
-    -DCMAKE_C_COMPILER=clang-15 -DCMAKE_CXX_COMPILER=clang++-15
+    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
     -DCMAKE_C_FLAGS="-O1 -g -fno-pie -I/work/build/include"
     -DCMAKE_CXX_FLAGS="-O1 -g -fno-pie -I/work/build/include"
     -DCMAKE_EXE_LINKER_FLAGS="-no-pie" &&

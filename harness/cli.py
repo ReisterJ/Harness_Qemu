@@ -282,7 +282,6 @@ async def _run_once(
     accept_dos: bool = False,
     system_prompt: str | None = None,
     instrumentation: str | None = None,
-    symbolic_execution: str | None = None,
 ) -> RunResult:
     """One find(+grade) attempt. Assumes image is already built.
 
@@ -293,7 +292,6 @@ async def _run_once(
     """
     timings: dict[str, float] = {}
     instrumentation_result: dict | None = None
-    symbolic_execution_result: dict | None = None
     out_dir.mkdir(parents=True, exist_ok=True)
     find_container = f"find_{target.name}_{run_idx}"
     grade_container = f"grader_{target.name}_{run_idx}"
@@ -301,8 +299,6 @@ async def _run_once(
     def _done(result: RunResult) -> RunResult:
         if result.instrumentation is None:
             result.instrumentation = instrumentation_result
-        if result.symbolic_execution is None:
-            result.symbolic_execution = symbolic_execution_result
         _write_result(out_dir, result)
         return result
 
@@ -331,8 +327,7 @@ async def _run_once(
             system_prompt=system_prompt,
             instrumentation=instrumentation,
             instrumentation_result_path=str(out_dir / "instrumentation"),
-            symbolic_execution=symbolic_execution,
-            symbolic_execution_result_path=str(out_dir / "symbolic_execution"),
+            execution_protocol_result_path=str(out_dir / "execution_protocol"),
         )
         # FindPhaseResult preserves the historical three-value iteration API;
         # tuple-returning test doubles and older integrations remain valid.
@@ -341,7 +336,6 @@ async def _run_once(
         static_findings = getattr(find_outcome, "static_findings", [])
         static_finding = static_findings[0] if static_findings else None
         instrumentation_result = getattr(find_outcome, "instrumentation", None)
-        symbolic_execution_result = getattr(find_outcome, "symbolic_execution", None)
     except Exception as e:
         traceback.print_exc()
         return _done(RunResult(
@@ -885,8 +879,7 @@ async def _run_all(
         return _run_once(i, target, args.model, args.find_only, args.max_turns, agent_env,
                          out_dirs[i], _assigned_focus(i, focus_areas), found_bugs_path,
                          stream_ctx, accept_dos=args.accept_dos, system_prompt=system_prompt,
-                         instrumentation=getattr(args, "instrumentation", None),
-                         symbolic_execution=getattr(args, "symbolic_execution", None))
+                         instrumentation=getattr(args, "instrumentation", None))
 
     if args.parallel:
         n_live = args.runs - len(checkpoints)
@@ -1064,10 +1057,6 @@ def main() -> int:
         "--instrumentation", choices=("off", "auto", "llvm"), default=None,
         help="Dynamic observation provider: off, auto, llvm, or target-manifest default",
     )
-    p_dynamic.add_argument(
-        "--symbolic-execution", choices=("off", "auto", "klee", "symcc"), default=None,
-        help="Dynamic symbolic-execution helper: off, auto, klee, symcc, or target default",
-    )
     p_dynamic.add_argument("--docker-params", type=Path, default=None, metavar="PATH",
                            help="Override the target's docker-params.yaml")
     p_dynamic.add_argument("--dangerously-no-sandbox", dest="dangerously_no_sandbox",
@@ -1081,10 +1070,6 @@ def main() -> int:
     p_run.add_argument(
         "--instrumentation", choices=("off", "auto", "llvm"), default=None,
         help="Dynamic observation provider: off, auto, or llvm; default uses target manifest",
-    )
-    p_run.add_argument(
-        "--symbolic-execution", choices=("off", "auto", "klee", "symcc"), default=None,
-        help="Dynamic symbolic-execution helper: off, auto, klee, symcc, or target default",
     )
     p_run.add_argument("--runs", type=int, default=1, help="Number of independent runs")
     p_run.add_argument("--parallel", action="store_true",
@@ -1552,7 +1537,6 @@ def _cmd_dynamic(args) -> int:
     print(banner)
     print(f"[dynamic] Candidate: {candidate.candidate_id} ({candidate.location})")
     print(f"[dynamic] Instrumentation: {args.instrumentation or (target.instrumentation or {}).get('default', 'auto')}")
-    print(f"[dynamic] Symbolic execution: {args.symbolic_execution or (target.symbolic_execution or {}).get('default', 'off')}")
     print(
         "[dynamic] Phase timeout: "
         + (f"{args.phase_timeout:.0f}s" if args.phase_timeout else "none (no overall deadline)")
@@ -1575,8 +1559,7 @@ def _cmd_dynamic(args) -> int:
             system_prompt=build_system_prompt(args.engagement_context),
             instrumentation=args.instrumentation,
             instrumentation_result_path=str(out_dir / "instrumentation"),
-            symbolic_execution=args.symbolic_execution,
-            symbolic_execution_result_path=str(out_dir / "symbolic_execution"),
+            execution_protocol_result_path=str(out_dir / "execution_protocol"),
             crash_result_path=str(out_dir / "crash-result.xml"),
             phase_timeout_s=args.phase_timeout,
         ))
