@@ -1,0 +1,22 @@
+# ArkAnalyzer issue-reproduction target (AtomGit #1151).
+#
+# The "vulnerability" is a static-analysis correctness bug: a `return` inside
+# a try with a finally is emitted as a direct return in the CFG instead of
+# being routed through the enclosing finally.  The detector is `logic`: the
+# oracle is the serialized ArkIR, not an ASAN/crash signal.
+image_tag: local/arkanalyzer-1151:latest
+github_url: https://gitee.com/openharmony-sig/arkanalyzer
+commit: e444271c8bd2a1ba214347b4fb6aa4081cc7e4ec
+binary_path: /work/repro.sh
+source_root: /work/arkanalyzer
+detector: logic
+memory_limit: 8g
+
+attack_surface: |
+  ArkAnalyzer is a static analysis framework for ArkTS/OpenHarmony apps.
+  Issue #1151: in a function with a `return` inside a try that has a
+  `finally`, the generated CFG routes the return directly to the method exit
+  instead of through the enclosing finally.  In the IR of a void function
+  this can show up as both `return` and `return %1` for the same method.
+  The external input is the analyzed TypeScript/ArkTS source file.
+  Run `/work/repro.sh <input.ts>`; it prints a compact CFG/IR summary.

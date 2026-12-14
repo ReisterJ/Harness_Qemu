@@ -1,0 +1,45 @@
+{
+  "phase": "static_analysis",
+  "status": "candidates_found",
+  "candidate_count": 1,
+  "selected_candidate_id": "issue-1151",
+  "repository": "https://gitee.com/openharmony-sig/arkanalyzer",
+  "commit": "e444271c8bd2a1ba214347b4fb6aa4081cc7e4ec",
+  "findings": [
+    {
+      "candidate_id": "issue-1151",
+      "bug_class": "incorrect-cfg",
+      "location": "src/core/common/CfgBuilder.ts:549 (walkAST return handling), src/core/common/CfgBuilder.ts:790 (addReturnBlock)",
+      "static_call_chain": "serializeArkIR [src/save/serializeArkIR.ts:112] -> buildSceneFromSingleFile [src/save/serializeArkIR.ts:30] -> Scene.buildSceneFromProjectDir [src/Scene.ts] -> CfgBuilder.walkAST [src/core/common/CfgBuilder.ts:549] -> returnStatement",
+      "entry_points": "ArkAnalyzer serializeArkIR CLI: node out/src/save/serializeArkIR.js <input.ts> <out.json> -t 1; the same path is reachable through the library API buildSceneFromSingleFile(). The external input is the analyzed TypeScript/ArkTS source file.",
+      "attacker_controlled_data": "The analyzed TypeScript/ArkTS source. The trigger is a reachable `return` inside a try block that has a finally; the nested try/catch from issue #1151 is a representative shape.",
+      "reachability_evidence": "On the pinned commit, /work/repro.sh on the issue snippet shows the return blocks bypassing the finally: the `if (a < 0) return;` block and the inner `if (b > 0) return;` block have succ=[] and no path to the block containing console.log('outer finally'), while the normal inner-try exit does reach it. CfgBuilder.walkAST handles ts.isReturnStatement at src/core/common/CfgBuilder.ts:549 by creating a returnStatement and breaking; ASTNodeTryStatement links tryExit.next to the finally at :524, but the return statement never goes through tryExit. addReturnBlock at :790 attaches the return statement to this.exit.",
+      "required_conditions": "A reachable return inside a try block that has a finally. The return must be on a path the CFG builder visits; nested try/catch is optional but matches the issue. No special privileges, projects, or runtime state are required.",
+      "root_cause": "The CFG builder does not route a return statement through the enclosing finally block. walkAST treats `return` as terminal and breaks instead of linking it to the try/finally exit. The later addReturnBlock pass connects the return to the method exit, so the return skips the finally. This also leaves the method IR inconsistent: a void function can end up with both a void return and a value-returning return (`return` and `return %1`).",
+      "verification_plan": "1) Write the issue snippet to foo.ts: a void function foo() with an outer try/catch/finally and a nested try/catch; the outer try has `if (a < 0) return;`, the inner try has `if (b > 0) { console.error('error b'); return; }`. 2) Run /work/repro.sh foo.ts; it serializes ArkIR with serializeArkIR.js -t 1 and prints the CFG summary. 3) Expected: every return block is either after the finally block (console.log('outer finally')) or reaches it through successors; RETURN_BYPASSES_FINALLY=false. Observed: the two return blocks above have succ=[] and no path to the finally block; RETURN_BYPASSES_FINALLY=true. 4) Control: remove the early returns (or make the conditions statically false) and run the same wrapper; the normal path reaches the finally, so the control is clean. 5) Confirm the IR of the void function does not contain a value-returning return (no `return %1`); on the observed output, record any ReturnStmt/value alongside ReturnVoidStmt. 6) The failure is a CFG/IR correctness mismatch, not a runtime crash; do not use exit code alone as the oracle. 7) The final PoC must be a self-contained shell script: grade copies only that script to /tmp/poc.bin and runs it, so the script must write foo.ts (with a .ts extension) at runtime, run the serializer and check-cfg.js, and print the expected/observed CFG summary. Use `bash /work/validation/poc.sh` as the reproduction command and keep /work/validation/poc.sh as poc_path.",
+      "confidence": 1.0,
+      "target_function": "CfgBuilder.walkAST",
+      "target_file": "src/core/common/CfgBuilder.ts",
+      "observability_targets": [
+        {
+          "file": "src/core/common/CfgBuilder.ts",
+          "function": "ASTNodeTryStatement",
+          "line": 471,
+          "why": "builds the try/catch/finally CFG and links tryExit.next to the finally"
+        },
+        {
+          "file": "src/core/common/CfgBuilder.ts",
+          "function": "walkAST",
+          "line": 549,
+          "why": "handles ts.isReturnStatement and is where the return path leaves the try without the finally"
+        },
+        {
+          "file": "src/core/common/CfgBuilder.ts",
+          "function": "addReturnBlock",
+          "line": 790,
+          "why": "connects the return statement to the method exit instead of the finally"
+        }
+      ]
+    }
+  ]
+}
